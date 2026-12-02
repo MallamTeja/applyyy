@@ -153,8 +153,13 @@ describe('D1: every font size the base sheet sets is scaled by every fit rung', 
 });
 
 describe('page-fit models the hanging indent (never narrower in CSS than in the model)', () => {
-  // The fixture's article flow, split row included (flowOf reads the <article>, as renderResumeHtml does).
-  const flow = flowOf(articleOf(renderResumeHtml(zomatoBackendIntern)));
+  // The fixture made too long to stack (40x projects): since 2026-12-02 the split is only a
+  // page-fit fallback, and this block measures the split row, so it must be forced.
+  const long = JSON.parse(JSON.stringify(zomatoBackendIntern)) as Record<string, any>;
+  // Forty copies overflow one page at every rung, so the renderer falls back to the split.
+  long['projects'] = Array.from({ length: 40 }, () => long['projects']).flat();
+  // The article flow, split row included (flowOf reads the <article>, as renderResumeHtml does).
+  const flow = flowOf(articleOf(renderResumeHtml(long as unknown as ResolvedResume)));
   // The split row's columns, flattened.
   const columns = flow.flatMap((item) => (item.kind === 'columns' ? item.columns.flat() : []));
 

@@ -122,8 +122,18 @@ body {
   padding: 0 1.5mm;
 }
 
-/* Links print as their visible label; the URL is preserved in the href for the
-   PDF's link annotation. Underlined so a printed copy still signals a link. */
+/* One contact item (email, phone, a URL). No-wrap since 2026-12-02, when links began
+   printing as URLs and the line grew to two rows: a URL split across rows extracts as
+   two tokens and no ATS recognises it. The renderer puts a <wbr> after each separator,
+   so the row breaks only between items. */
+.resume__contact-item {
+  /* The item is atomic; the break goes at the <wbr> beside the separator. */
+  white-space: nowrap;
+}
+
+/* Links print as their short URL (since 2026-12-02, so a text-layer ATS reads the
+   address); the full URL is in the href for the PDF's link annotation. Underlined so
+   a printed copy still signals a link. */
 .resume__contact a {
   /* Blue, by Teja's ruling of 2026-11-08: a reader on screen must see at a glance
      which words are clickable. Text colour only, never a background, because
@@ -285,6 +295,15 @@ body {
    extractor reads 'Languages: TypeScript, Python' as one coherent line. */
 .resume__skill-label {
   font-weight: 700;
+}
+
+/* One hyphenated or slashed word of a skill name (2026-12-02). No-wrap so a line never
+   breaks after its hyphen: Chromium broke "Multi-Agent Systems" there, the text layer read
+   "Multi- Agent", and the keyword match failed. Breaks fall only at spaces, which is
+   exactly where page-fit.ts lineCount breaks, so the fit model stays exact. */
+.resume__skill {
+  /* The word is atomic; the parent's overflow-wrap cannot split it either. */
+  white-space: nowrap;
 }
 
 /* Education detail line (CGPA, coursework). */

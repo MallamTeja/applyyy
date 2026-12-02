@@ -22,6 +22,8 @@ import { createHash } from 'node:crypto';
 import type { Page } from 'playwright';
 import type { ResolvedResume } from '@applyy/shared-types';
 import { renderResumeHtml } from '@applyy/resume-template';
+// The pre-send text gate's three parts: the extractor, the readability check, the fact rulings.
+import { checkAtsReadability, extractPdfText, findBannedResumeText, type AtsExpectations } from './ats-parse-check.ts';
 
 // The type of page.pdf()'s argument, so the shared options are checked against Playwright's API.
 type PageOptions = NonNullable<Parameters<Page['pdf']>[0]>;
@@ -123,6 +125,21 @@ export async function renderResumePdf(input: RenderResumePdfInput): Promise<Rend
   // Exactly one: zero is a broken render, more is the rule broken. Both refuse.
   if (pages !== 1) throw new ResumeNotOnePageError(pages);
 
+  // THE PRE-SEND TEXT GATE (2026-12-02). The page count was the only check on the artifact,
+  // so a PDF an ATS could not read, or one carrying a banned fact (May 2027, a CGPA line),
+  // went out after approval: IQVIA and CRUV did. Read back exactly what a parser reads and
+  // refuse here, before the hash, so a refused PDF never gets an identity to be sent under.
+  // A copy, because pdf.js detaches the buffer it is given and these bytes are still to be sent.
+  const extracted = await extractPdfText(new Uint8Array(normalised));
+  // The ATS readability check: every tailored skill reached the text layer, sections in order.
+  const report = checkAtsReadability(extracted, atsExpectationsFor(input.resume));
+  // Unreadable: refuse, naming each finding so the run log says what to fix.
+  if (!report.readable) throw new ResumeGateError(`the ATS text check failed: ${report.findings.map((f) => `${f.kind}: ${f.detail}`).join(' | ')}`);
+  // The fact rulings: any banned string is a refusal.
+  const banned = findBannedResumeText(extracted.text);
+  // Each hit named with its exact text and the ruling it breaks.
+  if (banned.length > 0) throw new ResumeGateError(`banned text in the resume: ${banned.map((h) => `"${h.match}" (${h.why})`).join('; ')}`);
+
   // Hashed here, over the exact buffer that will be uploaded and attached, so
   // the digest cannot describe a different serialisation than the one sent.
   const sha256 = createHash('sha256').update(normalised).digest('hex');
@@ -223,6 +240,33 @@ export class ResumeNotOnePageError extends Error {
     // Kept for the caller.
     this.pages = pages;
   }
+}
+
+/** The rendered resume failed the pre-send text gate (ATS readability or a banned fact), so it must not be sent. */
+export class ResumeGateError extends Error {
+  // The message names the finding or the banned hit; that is what an operator reads in the run log.
+  constructor(reason: string) {
+    // Same shape as ResumeNotOnePageError: what failed, then where to fix it.
+    super(`resume refused before send: ${reason}. Fix the tailored resume in the approval card, or re-tailor.`);
+    // Named, so a catch can tell it from a render crash.
+    this.name = 'ResumeGateError';
+  }
+}
+
+/**
+ * What the extracted text must hold for this resume: every tailored skill name (the keywords
+ * the tailoring exists to land), and the section headings in the tailored order.
+ * Headings are the section kinds UPPER-CASED because the template prints each heading as its
+ * kind's dictionary word ('skills' -> 'Skills') under CSS text-transform: uppercase, and the
+ * PDF text layer carries the transformed glyphs. An empty section prints no heading; the
+ * checker skips absent markers rather than failing them, so that is not a false refusal.
+ */
+export function atsExpectationsFor(resume: ResolvedResume): AtsExpectations {
+  // Certifications dropped from the order: when the page-fit fallback splits the pair, the
+  // renderer always puts achievements first in the DOM, whatever the tailored order says.
+  const order = resume.section_order.filter((kind) => kind !== 'certifications');
+  // The two lists the checker takes.
+  return { mustContain: resume.skills.map((skill) => skill.name), inOrder: order.map((kind) => kind.toUpperCase()) };
 }
 
 /**

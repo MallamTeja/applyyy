@@ -71,6 +71,9 @@ function syntheticBullet(seed: number): string {
 function grown(extra: number): ResolvedResume {
   // A deep copy, so one size never leaks into the next.
   const resume = structuredClone(zomatoBackendIntern) as unknown as ResolvedResume;
+  // No CGPA line (2026-12-02): renderResumePdf's pre-send gate refuses one (Teja, 2026-11-25), and
+  // this resume goes through renderResumePdf below. The shared template fixture keeps its grade.
+  for (const edu of resume.education) (edu as { grade_display: string | null }).grade_display = null;
   // The entries that take bullets.
   const targets = [...resume.experience, ...resume.projects];
   // Round-robin, so every entry grows.
@@ -175,8 +178,10 @@ test('the model never says fits when the real PDF is two pages (every step, both
 const SPLIT_SIZES = [0, 4, 8, 12, 16, 20, 24, 30];
 
 test('SPLIT AXIS: the model never says fits when the real PDF is two pages as achievements + certifications grow side by side', async () => {
-  // Precondition: the renderer really emits the split row, or this axis exercises nothing new.
-  expect(renderResumeHtml(grownSplit(SPLIT_SIZES[1]!))).toContain('<div class="resume__split">');
+  // Precondition: the renderer really emits the split row at SOME size, or this axis exercises nothing new.
+  // Since 2026-12-02 the split is only the page-fit fallback (stacked when it fits), so the small sizes
+  // now print stacked and the axis covers both layouts; the split must still appear as the lists grow.
+  expect(SPLIT_SIZES.some((size) => renderResumeHtml(grownSplit(size)).includes('<div class="resume__split">'))).toBe(true);
   // The split axis.
   const { unsafe, fitsChecked, overflowsSeen } = await sweep(SPLIT_SIZES, grownSplit);
   // No unsafe verdict: a two-column model that is optimistic would show up here as a two-page PDF.

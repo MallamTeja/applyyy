@@ -117,13 +117,13 @@ test('PDF keeps the applyyy project link (every resume link is a clickable annot
   // Typed as the contract, not as the fixture: the fixture's own section_order is inferred as its four kinds.
   const linked: ResolvedResume = {
     ...resume,
-    // Achievements and certifications present, so the side-by-side section is on the page.
+    // Achievements and certifications present, so both undated sections are on the page.
     section_order: [...resume.section_order, 'achievements', 'certifications'],
     // The project carries the applyyy repo link next to its existing ones.
     projects: resume.projects.map((p, i) => (i === 0 ? { ...p, links: [...p.links, { id: 'lnk_applyyy', label: 'GitHub', url: applyyyGithub }] } : p)),
     // One achievement with a link, so the LEFT column has an annotation to locate.
     achievements: resume.achievements.map((a) => ({ ...a, links: [{ id: 'lnk_ach', label: 'Profile', url: achUrl }] })),
-    // One certification with a link, so the RIGHT column has an annotation to locate.
+    // One certification with a link, so its section has an annotation to locate.
     certifications: resume.certifications.map((c) => ({ ...c, links: [{ id: 'lnk_cert', label: 'Credential', url: certUrl }] })),
   };
   // A page of its own, closed whatever happens.
@@ -139,8 +139,9 @@ test('PDF keeps the applyyy project link (every resume link is a clickable annot
     for (const expected of [applyyyGithub, certUrl, achUrl, 'https://github.com/example', 'mailto:ada.placeholder@example.com']) expect(urls).toContain(expected);
     // Where each column's link landed: x1 of its rect.
     const x = (url: string) => links.find((l) => l.url.replace(/\/$/, '') === url)?.rect[0] ?? Number.NaN;
-    // Side by side on the REAL page: the achievement link in the left half, the certification link in the right.
-    expect([x(achUrl) < pageWidth / 2, x(certUrl) > pageWidth / 2]).toEqual([true, true]);
+    // STACKED on the REAL page (2026-12-02: the split is only a page-fit fallback, and this short
+    // resume fits): both sections are full width, so both links start in the left half.
+    expect([x(achUrl) < pageWidth / 2, x(certUrl) < pageWidth / 2]).toEqual([true, true]);
   } finally {
     // No page leaks into the next test.
     await page.close();
@@ -295,3 +296,31 @@ test('cli/resume-pages measures with the same page.pdf options as the submit pat
   // (`await page.pdf(`), because the file's header comment names page.pdf() in prose.
   expect(source.match(/await page\.pdf\(/g)).toHaveLength(1);
 });
+
+test('THE PRE-SEND GATE: a resume carrying a banned fact is refused, naming the hit (2026-12-02)', async () => {
+  // The IQVIA incident: an approved resume said "May 2027" and went out. Planted in a summary, which the fixture neither has nor orders, so both are added.
+  const bad: ResolvedResume = { ...resume, section_order: ['summary', ...resume.section_order], summary: 'Backend intern, graduating May 2027.' };
+  // A fresh page, closed whatever happens.
+  const page = await browser.newPage();
+  try {
+    // The one production entry point refuses, and the message quotes the banned text.
+    await expect(renderResumePdf({ resume: bad, page })).rejects.toThrow(/banned text.*"May 2027"/);
+  } finally {
+    // Released either way.
+    await page.close();
+  }
+}, 120_000);
+
+test('THE PRE-SEND GATE, NON-VACUITY TWIN: the clean fixture passes it', async () => {
+  // Without this, a gate that refused every resume would pass the refusal test above.
+  const page = await browser.newPage();
+  try {
+    // The clean fixture renders through the whole gate.
+    const result = await renderResumePdf({ resume, page });
+    // Real PDF bytes came back, so the gate let it through.
+    expect(new TextDecoder().decode(result.bytes.slice(0, 5))).toBe('%PDF-');
+  } finally {
+    // Released either way.
+    await page.close();
+  }
+}, 120_000);

@@ -85,10 +85,12 @@ export function checkAtsReadability(
 
   // CASE 2 — phrases that never reached the text layer. Case-insensitive
   // because ATS keyword matching is, and a case-sensitive miss here would be a
-  // false alarm rather than a real defect.
-  const haystack = extracted.text.toLowerCase();
+  // false alarm rather than a real defect. Whitespace collapsed on both sides
+  // (2026-12-02, when this became a send gate): pdf.js items can end in a space
+  // that the ' ' join doubles, and "Prompt  Engineering" is not a missing phrase.
+  const haystack = collapseWhitespace(extracted.text).toLowerCase();
   for (const phrase of expectations.mustContain) {
-    if (!haystack.includes(phrase.toLowerCase())) {
+    if (!haystack.includes(collapseWhitespace(phrase).toLowerCase())) {
       findings.push({
         kind: 'missing_phrase',
         detail:
@@ -178,4 +180,83 @@ interface PdfDocumentLike {
   getPage(pageNumber: number): Promise<{
     getTextContent(): Promise<{ items: Array<{ str?: string }> }>;
   }>;
+}
+
+/** Runs of whitespace as one space, trimmed: the text a keyword matcher compares. */
+function collapseWhitespace(text: string): string {
+  // \s covers the NBSP and line breaks pdf.js can emit between items.
+  return text.replace(/\s+/g, ' ').trim();
+}
+
+/** One string a sent resume must never contain, and the ruling that bans it. */
+export interface BannedResumePattern {
+  // Matched case-insensitively against the extracted text, whitespace collapsed.
+  readonly pattern: RegExp;
+  // Why it is banned, with its source, so the error and a future reader see the ruling.
+  readonly why: string;
+}
+
+/**
+ * THE PRE-SEND FACT GATE (2026-12-02). Every entry is a fact ruling from the jobhuntt
+ * repo (`docs/lessons-2026-11-24.md` rule 5, `_START_HERE_Profile_and_Rules.md`) that a
+ * resume broke after a human had already approved it. Rule 5 was a manual grep, and
+ * IQVIA ("May 2027" + "CGPA: 7.4/10") and CRUV ("CGPA: 7.4/10") still shipped, so it
+ * runs here, in the one function every render site calls. Word-bounded where a plain
+ * substring gave false hits ('lora' matched inside "exploratory" on CRUV and IQVIA).
+ */
+export const BANNED_RESUME_PATTERNS: readonly BannedResumePattern[] = [
+  // Graduation is Sep 2027 (Teja, 2026-11-24 23:37); May 2027 went out on 22 of 25 resumes
+  // and changed MSD's eligibility answer. lessons rule 1/5.
+  { pattern: /\bmay 2027\b/i, why: 'graduation is Sep 2027, never May 2027 (lessons rule 1/5)' },
+  // June/Jun 2027 is master v52's wrong education end date (2027-06-01). lessons rule 1/5.
+  { pattern: /\bjune? 2027\b/i, why: 'graduation is Sep 2027; June 2027 is master v52\'s wrong end date (lessons rule 1/5)' },
+  // Never a skill: came from the legacy 1on1_sb pom, not Teja's work (Enveu overclaim). START_HERE, 2026-11-24 23:36.
+  { pattern: /\bspring data\b/i, why: 'Spring Data is not Teja\'s skill (START_HERE Java ecosystem ruling, 2026-11-24)' },
+  // Same ruling: Hibernate was never used by Teja.
+  { pattern: /\bhibernate\b/i, why: 'Hibernate is not Teja\'s skill (START_HERE Java ecosystem ruling, 2026-11-24)' },
+  // Same ruling: Flyway was never used by Teja.
+  { pattern: /\bflyway\b/i, why: 'Flyway is not Teja\'s skill (START_HERE Java ecosystem ruling, 2026-11-24)' },
+  // Same ruling: Spring Security was never used by Teja.
+  { pattern: /\bspring security\b/i, why: 'Spring Security is not Teja\'s skill (START_HERE Java ecosystem ruling, 2026-11-24)' },
+  // Not a valid employer entry: "dont keep tooclarity anywhere" (Teja, 2026-11-24 23:41).
+  { pattern: /\btooclarity\b/i, why: 'Tooclarity is never on a resume (Teja, 2026-11-24 23:41)' },
+  // Fine-tuning is theory only (Teja, 2026-11-25 00:18). Word-bounded: 'lora' is inside "exploratory".
+  { pattern: /\blora\b/i, why: 'LoRA fine-tuning is theory only, never claimed (Teja, 2026-11-25 00:18)' },
+  // The same ruling names QLoRA, which \blora\b cannot see (the q is a word character).
+  { pattern: /\bqlora\b/i, why: 'QLoRA fine-tuning is theory only, never claimed (Teja, 2026-11-25 00:18)' },
+  // The same ruling names PEFT.
+  { pattern: /\bpeft\b/i, why: 'PEFT fine-tuning is theory only, never claimed (Teja, 2026-11-25 00:18)' },
+  // Teja 2026-12-02: the Aczen "used by 100 businesses" figure is not accurate; master v52 still carries it.
+  { pattern: /\b100 businesses\b/i, why: 'Aczen "100 businesses" is not accurate (Teja, 2026-12-02)' },
+  // Bean Validation is a Java-build (1on1_sb) fact; the One-on-One keeper is Node (Teja, 2026-11-24 23:36).
+  { pattern: /\bbean validation\b/i, why: 'Bean Validation is Java-build only, never on a resume (Teja, 2026-11-24 23:36)' },
+  // No CGPA/GPA line on any resume (Teja, 2026-11-25 14:58); forms that ask still get 7.4/10.
+  { pattern: /\bc?gpa\b/i, why: 'no CGPA or GPA on a resume (Teja, 2026-11-25 14:58)' },
+  // Never a percentage equivalent of the CGPA ("big blunder", Teja, 2026-11-19). Leaves true
+  // metrics like "~40% MAE" alone, exactly as the lessons rule-5 regex does.
+  { pattern: /\d+(?:\.\d+)?\s*%\s*(?:cgpa|gpa|aggregate|marks)/i, why: 'never a percentage CGPA/aggregate (Teja, 2026-11-19)' },
+];
+
+/** One banned hit: the exact text found and the ruling it breaks. */
+export interface BannedResumeHit {
+  // The matched text as it appears in the PDF, so the operator can find it.
+  readonly match: string;
+  // The ruling, from BANNED_RESUME_PATTERNS.
+  readonly why: string;
+}
+
+/**
+ * Every banned string in a resume's extracted text. Empty means clean.
+ * Pure, so the list is testable without a browser.
+ */
+export function findBannedResumeText(text: string): BannedResumeHit[] {
+  // Collapsed so a phrase split across two pdf.js items ("Spring" / "Data") still matches.
+  const haystack = collapseWhitespace(text);
+  // First match per pattern is enough to name it; one hit already refuses the send.
+  return BANNED_RESUME_PATTERNS.flatMap(({ pattern, why }) => {
+    // Non-global regexes, so exec has no lastIndex state to leak between calls.
+    const found = pattern.exec(haystack);
+    // Absent: nothing to report for this ruling.
+    return found === null ? [] : [{ match: found[0], why }];
+  });
 }

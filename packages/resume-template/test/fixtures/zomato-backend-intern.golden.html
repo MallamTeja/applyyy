@@ -93,8 +93,18 @@ body {
   padding: 0 1.5mm;
 }
 
-/* Links print as their visible label; the URL is preserved in the href for the
-   PDF's link annotation. Underlined so a printed copy still signals a link. */
+/* One contact item (email, phone, a URL). No-wrap since 2026-12-02, when links began
+   printing as URLs and the line grew to two rows: a URL split across rows extracts as
+   two tokens and no ATS recognises it. The renderer puts a <wbr> after each separator,
+   so the row breaks only between items. */
+.resume__contact-item {
+  /* The item is atomic; the break goes at the <wbr> beside the separator. */
+  white-space: nowrap;
+}
+
+/* Links print as their short URL (since 2026-12-02, so a text-layer ATS reads the
+   address); the full URL is in the href for the PDF's link annotation. Underlined so
+   a printed copy still signals a link. */
 .resume__contact a {
   /* Blue, by Teja's ruling of 2026-11-08: a reader on screen must see at a glance
      which words are clickable. Text colour only, never a background, because
@@ -258,6 +268,15 @@ body {
   font-weight: 700;
 }
 
+/* One hyphenated or slashed word of a skill name (2026-12-02). No-wrap so a line never
+   breaks after its hyphen: Chromium broke "Multi-Agent Systems" there, the text layer read
+   "Multi- Agent", and the keyword match failed. Breaks fall only at spaces, which is
+   exactly where page-fit.ts lineCount breaks, so the fit model stays exact. */
+.resume__skill {
+  /* The word is atomic; the parent's overflow-wrap cannot split it either. */
+  white-space: nowrap;
+}
+
 /* Education detail line (CGPA, coursework). */
 .resume__entry-detail {
   font-size: 10pt;
@@ -342,7 +361,7 @@ body {
 <article class="resume">
 <h1 class="resume__name">Teja Mallam</h1>
 <div class="resume__headline">Backend Engineer</div>
-<div class="resume__contact"><a href="mailto:tejamallam00@gmail.com">tejamallam00@gmail.com</a><span class="resume__contact-sep">•</span>+91 90000 00000<span class="resume__contact-sep">•</span>Hyderabad, India<span class="resume__contact-sep">•</span><a href="https://github.com/MallamTeja">GitHub</a><span class="resume__contact-sep">•</span><a href="https://example.com/teja">Portfolio</a></div>
+<div class="resume__contact"><span class="resume__contact-item"><a href="mailto:tejamallam00@gmail.com">tejamallam00@gmail.com</a></span><span class="resume__contact-sep">•</span><wbr><span class="resume__contact-item">+91 90000 00000</span><span class="resume__contact-sep">•</span><wbr><span class="resume__contact-item">Hyderabad, India</span><span class="resume__contact-sep">•</span><wbr><span class="resume__contact-item"><a href="https://github.com/MallamTeja">github.com/MallamTeja</a></span><span class="resume__contact-sep">•</span><wbr><span class="resume__contact-item"><a href="https://example.com/teja">example.com/teja</a></span></div>
 <section class="resume__section" data-section="skills">
 <h2 class="resume__section-title">Skills</h2>
 <div class="resume__skill-group"><span class="resume__skill-label">Languages &amp; Runtimes:</span> Node.js, JavaScript, Python</div>
@@ -371,7 +390,7 @@ body {
 <h3 class="resume__entry-title">applyy — job application automation</h3>
 <span class="resume__entry-dates">Sep 2026 – Present</span>
 </div>
-<div class="resume__entry-subtitle"><a href="https://applyy.example.com">Live</a><span class="resume__link-sep">•</span><a href="https://github.com/MallamTeja/applyy">Source</a></div>
+<div class="resume__entry-subtitle"><a href="https://applyy.example.com">applyy.example.com</a><span class="resume__link-sep">•</span><a href="https://github.com/MallamTeja/applyy">github.com/MallamTeja/applyy</a></div>
 <ul class="resume__bullets">
 <li class="resume__bullet" data-ref="bul_applyy_pipeline">Built a Postgres-backed agent pipeline that discovers, scores and tailors applications with a human approval gate</li>
 </ul>
@@ -389,7 +408,6 @@ body {
 
 </div>
 </section>
-<div class="resume__split">
 <section class="resume__section" data-section="achievements">
 <h2 class="resume__section-title">Achievements</h2>
 <div class="resume__entry" data-ref="ach_sih">
@@ -423,7 +441,6 @@ body {
 
 </div>
 </section>
-</div>
 </article>
 </body>
 </html>

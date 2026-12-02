@@ -296,21 +296,24 @@ function resumeWithProjectLinks(links: readonly MasterLink[]): ResolvedResume {
 }
 
 describe('renderProject — a project has many addresses, not one', () => {
-  it('renders every link as its label, not as a raw URL', () => {
+  it('renders every link as its SHORT URL, scheme and www stripped (2026-12-02)', () => {
     // THE CASE THAT MOTIVATED THE CONTRACT CHANGE. The old single `url` slot
     // discarded the second address on every ingest, silently. Two links must
-    // both survive, and each must print its LABEL — three raw URLs side by side
-    // is a line a recruiter skips and a parser gains nothing from.
+    // both survive. Since 2026-12-02 each prints its short URL, because a
+    // text-layer ATS never reads the href: a 'Source' label gave it no address.
     const html = renderResumeHtml(resumeWithProjectLinks([
-      { id: 'lnk_live', label: 'Live', url: 'https://applyy.example.com' },
+      { id: 'lnk_live', label: 'Live', url: 'https://www.applyy.example.com/' },
       { id: 'lnk_src', label: 'Source', url: 'https://github.com/MallamTeja/applyy' },
     ]));
-    assert.match(html, /<a href="https:\/\/applyy\.example\.com">Live<\/a>/);
-    assert.match(html, /<a href="https:\/\/github\.com\/MallamTeja\/applyy">Source<\/a>/);
-    // The URL must not be the visible text. Asserted as an absence because the
-    // regression here is additive: a renderer that printed both label AND URL
-    // would satisfy the two assertions above while doubling the line.
-    assert.equal(html.includes('>https://github.com/MallamTeja/applyy</a>'), false, 'the raw URL must not be the anchor text');
+    // The href keeps the full URL; the text drops scheme, www and the trailing slash.
+    assert.match(html, /<a href="https:\/\/www\.applyy\.example\.com\/">applyy\.example\.com<\/a>/);
+    // A plain https URL loses only its scheme.
+    assert.match(html, /<a href="https:\/\/github\.com\/MallamTeja\/applyy">github\.com\/MallamTeja\/applyy<\/a>/);
+    // The label is gone and the scheme never prints. Asserted as absences because the
+    // regression here is additive: label AND URL would pass the two matches above.
+    assert.equal(html.includes('>Source</a>'), false, 'the label must not be the anchor text');
+    // The scheme is width and noise on a one-page resume.
+    assert.equal(html.includes('>https://github.com/MallamTeja/applyy</a>'), false, 'the scheme must not print');
   });
 
   it('separates links with a REAL character, not CSS generated content', () => {
@@ -326,7 +329,7 @@ describe('renderProject — a project has many addresses, not one', () => {
     // The separator character itself must be in the MARKUP, between the anchors.
     assert.match(html, /<\/a><span class="resume__link-sep">•<\/span><a /);
     // And the two labels must never be adjacent with nothing between them.
-    assert.equal(html.includes('>Live</a><a '), false, 'labels are fused with no separator character');
+    assert.equal(html.includes('</a><a '), false, 'links are fused with no separator character');
   });
 
   it('NON-VACUITY TWIN: one link renders no separator at all', () => {
@@ -338,7 +341,7 @@ describe('renderProject — a project has many addresses, not one', () => {
       { id: 'lnk_src', label: 'Source', url: 'https://github.com/MallamTeja/applyy' },
     ]));
     // The subtitle exists...
-    assert.match(html, /<div class="resume__entry-subtitle"><a href="https:\/\/github\.com\/MallamTeja\/applyy">Source<\/a><\/div>/);
+    assert.match(html, /<div class="resume__entry-subtitle"><a href="https:\/\/github\.com\/MallamTeja\/applyy">github\.com\/MallamTeja\/applyy<\/a><\/div>/);
     // ...and carries no separator span. SCOPED TO THE ENTRY, not to the whole
     // document: the stylesheet is inlined into the page and now DEFINES
     // .resume__link-sep, so a document-wide `includes` can never be false and
@@ -347,7 +350,7 @@ describe('renderProject — a project has many addresses, not one', () => {
     // the only reason it is written correctly now.
     const entry = html.slice(html.indexOf('data-ref="prj_link_probe"'));
     const body = entry.slice(0, entry.indexOf('</section>'));
-    assert.ok(body.includes('Source'), 'sliced the wrong region — this assertion would be vacuous');
+    assert.ok(body.includes('github.com/MallamTeja/applyy'), 'sliced the wrong region — this assertion would be vacuous');
     assert.equal(body.includes('resume__link-sep'), false, 'a single link must not print a separator');
   });
 
@@ -388,7 +391,8 @@ describe('renderProject — a project has many addresses, not one', () => {
     const html = renderResumeHtml(resumeWithProjectLinks([
       { id: 'lnk_ok', label: 'Demo', url: 'https://applyy.example.com/demo' },
     ]));
-    assert.match(html, /<a href="https:\/\/applyy\.example\.com\/demo">Demo<\/a>/);
+    // Full URL in the href; its short form as the text.
+    assert.match(html, /<a href="https:\/\/applyy\.example\.com\/demo">applyy\.example\.com\/demo<\/a>/);
     assert.equal(html.includes('<a href="#">'), false, 'a valid https link was rewritten to a dead one');
   });
 });
@@ -800,10 +804,51 @@ function sectionHtml(html: string, kind: string): string {
 // The split wrapper's opening tag, written once so every test names the same markup.
 const SPLIT_OPEN = '<div class="resume__split">';
 
-describe('renderResumeHtml — achievements | certifications side by side (2026-11-08)', () => {
-  it('certifications render in the right column', () => {
-    // The fixture has both kinds, each with entries, adjacent in section_order.
+// The fixture made too long to fit one page STACKED, so the renderer falls back to the
+// split (2026-12-02: stacked is the default, the split only a page-fit fallback).
+// Forty copies of the projects is far past one A4 page at any rung (twelve still fit the minimum rung).
+function overflowing(patch: Parameters<typeof withLayout>[0] = {}): ResolvedResume {
+  // The layout patch first, so section_order overrides still apply.
+  const clone = JSON.parse(JSON.stringify(withLayout(patch))) as Record<string, any>;
+  // Repeated projects: content the fit model must count, unrelated to the pair under test.
+  clone['projects'] = Array.from({ length: 40 }, () => clone['projects']).flat();
+  // Back to the contract type.
+  return clone as unknown as ResolvedResume;
+}
+
+describe('renderResumeHtml — achievements and certifications STACK by default (2026-12-02)', () => {
+  it('a resume that fits one page prints the two sections full width, with no split', () => {
+    // The plain fixture fits one page, so it must not be split.
     const html = renderResumeHtml(zomatoBackendIntern);
+    // Non-vacuity: both sections did render.
+    assert.ok(html.includes('data-section="achievements"') && html.includes('data-section="certifications"'), 'a section is missing; test is vacuous');
+    // No two-column wrapper: layout-mode ATS parsers merge columns row by row.
+    assert.equal(html.includes(SPLIT_OPEN), false, 'a fitting resume was split');
+  });
+
+  it('stacked sections keep the tailored section order', () => {
+    // Certifications before achievements, non-adjacent: stacked prints each in its own slot.
+    const html = renderResumeHtml(withLayout({ section_order: ['skills', 'certifications', 'projects', 'achievements'] }));
+    // The order is data: certifications first, projects between, achievements last.
+    const cert = html.indexOf('data-section="certifications"');
+    // Positions of the three, read once.
+    const prj = html.indexOf('data-section="projects"');
+    // Achievements last.
+    const ach = html.indexOf('data-section="achievements"');
+    // Non-vacuity plus order in one check.
+    assert.ok(cert >= 0 && cert < prj && prj < ach, 'stacked sections did not follow section_order');
+  });
+
+  it('NON-VACUITY TWIN: the overflowing fixture DOES split, so the split tests below are not vacuous', () => {
+    // Without this, a renderer that never split would pass the stacked test above trivially.
+    assert.ok(renderResumeHtml(overflowing()).includes(SPLIT_OPEN), 'an over-long resume did not fall back to the split');
+  });
+});
+
+describe('renderResumeHtml — achievements | certifications side by side (fallback, 2026-11-08)', () => {
+  it('certifications render in the right column', () => {
+    // Both kinds, each with entries, adjacent in section_order, and too long to fit stacked.
+    const html = renderResumeHtml(overflowing());
     // The wrapper exists exactly once.
     const open = html.indexOf(SPLIT_OPEN);
     assert.ok(open >= 0, 'no split wrapper was emitted for a resume with both sections');
@@ -819,8 +864,8 @@ describe('renderResumeHtml — achievements | certifications side by side (2026-
   });
 
   it('wraps the sections byte-identically to how each prints alone', () => {
-    // Split render: both kinds present.
-    const split = renderResumeHtml(zomatoBackendIntern);
+    // Split render: both kinds present, too long to stack.
+    const split = renderResumeHtml(overflowing());
     // Each kind alone: the other dropped from section_order, so no split is possible.
     const achOnly = renderResumeHtml(withLayout({ section_order: ['skills', 'experience', 'projects', 'education', 'achievements'] }));
     // The mirror case.
@@ -847,13 +892,14 @@ describe('renderResumeHtml — achievements | certifications side by side (2026-
 
   it('renders no split when one listed section has no entries', () => {
     // Both listed, certifications empty: the hostile fixture's shape on the real fixture.
-    const noCerts = renderResumeHtml(withLayout({ certifications: [] }));
+    // Overflowing, so the ONLY reason not to split is the empty list.
+    const noCerts = renderResumeHtml(overflowing({ certifications: [] }));
     // Achievements still renders, full width.
     assert.ok(noCerts.includes('data-section="achievements"'), 'achievements did not render; test is vacuous');
     // No half-empty two-column box.
     assert.equal(noCerts.includes(SPLIT_OPEN), false, 'an empty certifications list still produced a split');
     // Mirror: achievements empty.
-    const noAch = renderResumeHtml(withLayout({ achievements: [] }));
+    const noAch = renderResumeHtml(overflowing({ achievements: [] }));
     // Certifications still renders.
     assert.ok(noAch.includes('data-section="certifications"'), 'certifications did not render; test is vacuous');
     // No wrapper.
@@ -862,7 +908,8 @@ describe('renderResumeHtml — achievements | certifications side by side (2026-
 
   it('places one split at the FIRST of the two kinds when they are not adjacent', () => {
     // Certifications early, achievements last: the split goes where certifications was.
-    const html = renderResumeHtml(withLayout({
+    // Overflowing, so the split fallback is what is being placed.
+    const html = renderResumeHtml(overflowing({
       section_order: ['skills', 'certifications', 'projects', 'experience', 'education', 'achievements'],
     }));
     // Exactly one wrapper.
@@ -935,5 +982,45 @@ describe('renderContact — the email is a working mailto link', () => {
     assert.ok(html.includes('<a href="#">Portfolio</a>'), 'javascript: link was not collapsed');
     // Nowhere in the document.
     assert.equal(/javascript:/i.test(html), false, 'a javascript: URL survived');
+  });
+});
+
+describe('renderContact — links print as short URLs a text-layer ATS can read (2026-12-02)', () => {
+  it('prints github.com/MallamTeja, not the label GitHub, and keeps the full href', () => {
+    // The fixture's contact links are GitHub and Portfolio.
+    const html = renderResumeHtml(zomatoBackendIntern);
+    // The address is the visible text, so Workday/Greenhouse resume-parse can fill the profile URL.
+    assert.ok(html.includes('<a href="https://github.com/MallamTeja">github.com/MallamTeja</a>'), 'the GitHub URL is not the visible text');
+    // The path survives too, scheme stripped.
+    assert.ok(html.includes('<a href="https://example.com/teja">example.com/teja</a>'), 'the portfolio URL is not the visible text');
+    // The bare label must be gone, or the regression is additive and invisible above.
+    assert.equal(html.includes('>GitHub</a>'), false, 'the contact line still prints the label');
+  });
+
+  it('wraps each contact item no-wrap with a break point only after a separator', () => {
+    // A URL split across two rows extracts as two tokens no ATS recognises.
+    const html = renderResumeHtml(zomatoBackendIntern);
+    // The separator is followed by the <wbr> break point and then the next no-wrap item.
+    assert.ok(html.includes('<span class="resume__contact-sep">•</span><wbr><span class="resume__contact-item">'), 'contact items are not separated by sep + <wbr>');
+    // The stylesheet makes the item atomic, or the span changes nothing.
+    assert.match(RESUME_STYLESHEET, /\.resume__contact-item \{[^}]*white-space: nowrap;/);
+  });
+});
+
+describe('renderSkills — a line never breaks after a hyphen or slash in a skill (2026-12-02)', () => {
+  it('wraps only hyphenated/slashed words in a no-wrap span, so lines break at spaces as page-fit counts', () => {
+    // A hyphenated name was the observed break point: "Multi-\nAgent Systems".
+    const resume = JSON.parse(JSON.stringify(zomatoBackendIntern)) as Record<string, any>;
+    // Two skills in one group, one of them hyphenated.
+    resume['skills'] = [
+      { ref: 's1', name: 'Multi-Agent Systems', category: 'AI' },
+      { ref: 's2', name: 'RAG Pipelines', category: 'AI' },
+    ];
+    // Rendered through the public entry point.
+    const html = renderResumeHtml(resume as unknown as ResolvedResume);
+    // The hyphenated word atomic; spaces and the ', ' stay plain text, the only break points.
+    assert.ok(html.includes('<span class="resume__skill">Multi-Agent</span> Systems, RAG Pipelines</div>'), 'the hyphenated word is not atomic, or a plain word was wrapped');
+    // The stylesheet rule that makes the span atomic.
+    assert.match(RESUME_STYLESHEET, /\.resume__skill \{[^}]*white-space: nowrap;/);
   });
 });

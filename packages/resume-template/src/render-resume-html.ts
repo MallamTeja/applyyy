@@ -213,21 +213,21 @@ ${renderBullets(entry.bullets)}
 // 2026-11-01 when certifications and achievements gained links, so all three
 // sections emit byte-identical link markup - a second copy of the join would be
 // free to drift from the one test/ats-parse.test.ts holds.
-function renderLinkLine(links: readonly MasterLink[]): string {
+function renderLinkLine(links: readonly MasterLink[], showUrl = false): string {
   // EVERY link, not one: `links` replaced a single `url` slot precisely because
   // the real resume has a project with both a live deployment and a source
   // repository, and the single slot discarded one of the two on every upload.
   // A loop is therefore the contract's whole point, not a generalisation of it.
   const anchors = links.map(
-    // The LABEL is the anchor text and the URL stays in the href. Three raw URLs
-    // side by side is a line no recruiter reads and no parser gains from, and
-    // `MasterLink` carries a label ('Live', 'Source') exactly so it can be the
-    // visible text; the PDF still gets a clickable link annotation from the href.
+    // PROJECTS print the short URL (2026-12-02 ATS recon): a text-layer parser never reads
+    // the href, so a 'GitHub' label gave Workday/Greenhouse no repository address at all.
+    // Certifications and achievements keep their label (showUrl false): a credential-verify
+    // URL is long, carries no keyword, and would cost the one-page budget a line per cert.
     // safeHref on every href with no exceptions — it collapses anything that is
     // not http(s)/mailto to '#', which is what stops a javascript: URL firing in
     // the React approval preview, the one place a human deliberately clicks a
     // link in a document derived from untrusted input.
-    (link) => `<a href="${safeHref(link.url)}">${escapeHtml(link.label)}</a>`,
+    (link) => `<a href="${safeHref(link.url)}">${escapeHtml(showUrl ? linkText(link) : link.label)}</a>`,
   );
   // The separator is a REAL CHARACTER IN THE MARKUP, for the same reason
   // renderContact spells out: CSS generated content (a ::before, a ::after, a
@@ -247,9 +247,23 @@ function renderLinkLine(links: readonly MasterLink[]): string {
   return anchors.length === 0 ? '' : `\n<div class="resume__entry-subtitle">${subtitle}</div>`;
 }
 
+/**
+ * A link's visible text: its URL as a reader would type it ('github.com/MallamTeja'),
+ * so a text-layer ATS parser extracts the address, not just the word 'GitHub'.
+ * Falls back to the label for anything that is not a plain http(s) URL, because
+ * printing a mailto: or a javascript: string as text would show junk on the page.
+ */
+function linkText(link: MasterLink): string {
+  // Only http(s) has a short printable form; anything else keeps its human label.
+  if (!/^https?:\/\//i.test(link.url)) return link.label;
+  // Scheme and 'www.' carry no information for a reader and cost width on a one-page resume;
+  // a trailing slash is noise too. Escaping happens at the call site, like every other text.
+  return link.url.replace(/^https?:\/\/(?:www\.)?/i, '').replace(/\/+$/, '');
+}
+
 function renderProject(entry: ResolvedProject): string {
-  // The project's addresses, via the shared link line (see renderLinkLine).
-  const subtitleHtml = renderLinkLine(entry.links);
+  // The project's addresses, via the shared link line, printed as short URLs (see renderLinkLine).
+  const subtitleHtml = renderLinkLine(entry.links, true);
   return `<div class="resume__entry" data-ref="${escapeHtml(entry.ref)}">
 <div class="resume__entry-head">
 <h3 class="resume__entry-title">${escapeHtml(entry.name)}</h3>
@@ -443,9 +457,20 @@ function renderSkills(skills: readonly ResolvedSkill[]): string {
   // table would fragment the same information across rows.
   const rows: string[] = [];
   for (const [category, names] of groups) {
-    // Comma-separated is the convention every ATS keyword matcher expects.
+    // No break INSIDE a hyphenated or slashed word (2026-12-02): Chromium broke "Multi-Agent
+    // Systems" after the hyphen, which extracts as "Multi- Agent" and fails the keyword match.
+    // Each such word goes in a no-wrap span, so a line breaks only at a SPACE, which extracts as
+    // a space and keeps the phrase intact. Word-level, not whole-skill: page-fit.ts lineCount
+    // breaks at spaces only, so this markup wraps exactly as the model counts. A whole-skill
+    // no-wrap made real lines coarser than the model and the SKILLS AXIS calibration
+    // (worker/test/page-fit-calibration.test.ts) caught a two-page PDF the model called one.
+    const items = names.map((name) => escapeHtml(name).split(' ').map(
+      // A word with a hyphen or slash is atomic; a plain word needs no span.
+      (word) => (/[-/]/.test(word) ? `<span class="resume__skill">${word}</span>` : word),
+    ).join(' ')).join(', ');
+    // One row per group: bold label, then the skills.
     rows.push(
-      `<div class="resume__skill-group"><span class="resume__skill-label">${escapeHtml(category)}:</span> ${escapeHtml(names.join(', '))}</div>`,
+      `<div class="resume__skill-group"><span class="resume__skill-label">${escapeHtml(category)}:</span> ${items}</div>`,
     );
   }
   return rows.join('\n');
@@ -529,15 +554,23 @@ function renderContact(identity: ResolvedResume['identity']): string {
   const location = optionalText(identity.location);
   // Pushed only when present.
   if (location !== null) parts.push(escapeHtml(location));
-  // Links render as their label, in the order the master declares them.
+  // Links render as their short URL ('linkedin.com/in/tejamallam'), in master order
+  // (2026-12-02): the label alone ('LinkedIn') left a text-layer ATS with no profile URL,
+  // so the form's LinkedIn/GitHub auto-fill stayed empty. The href stays for the click.
   for (const link of identity.links) {
-    parts.push(`<a href="${safeHref(link.url)}">${escapeHtml(link.label)}</a>`);
+    // Same helper as the project line, so both print a URL the same way.
+    parts.push(`<a href="${safeHref(link.url)}">${escapeHtml(linkText(link))}</a>`);
   }
   // The separator is a REAL character in the markup, not CSS generated content:
   // generated content is invisible to text extractors, so without it the parsed
   // text would run 'email' and 'phone' together into one token.
-  const separator = '<span class="resume__contact-sep">•</span>';
-  return `<div class="resume__contact">${parts.join(separator)}</div>`;
+  // The <wbr> after it is the line's only break point: with URLs printed the line runs to
+  // two rows, and each item is no-wrap so a URL never splits mid-address.
+  const separator = '<span class="resume__contact-sep">•</span><wbr>';
+  // Every item wrapped no-wrap (see .resume__contact-item in print-styles.ts).
+  const items = parts.map((part) => `<span class="resume__contact-item">${part}</span>`);
+  // One line of markup; CSS decides where it wraps.
+  return `<div class="resume__contact">${items.join(separator)}</div>`;
 }
 
 /**
@@ -561,10 +594,12 @@ export function renderResumeHtml(resume: ResolvedResume): string {
       `Unsupported resume schema_version ${String(resume.schema_version)}; this renderer supports ${SUPPORTED_SCHEMA_VERSION}.`,
     );
   }
-  // THE ONE SIDE-BY-SIDE PAIR (Teja, 2026-11-08): achievements LEFT, certifications
-  // RIGHT. Both are short undated lists, so a full-width section each wastes half the
-  // line and pushes a resume onto page two. Rendered once here, through the ordinary
-  // switch, so the wrapped sections are byte-identical to how each prints alone.
+  // THE SIDE-BY-SIDE PAIR, NOW A FALLBACK (2026-12-02; first ruled 2026-11-08): achievements
+  // LEFT, certifications RIGHT. Stacked full-width is the default, because layout-mode
+  // extractors (pdftotext -layout, some Taleo/iCIMS parsers) merge two columns row by row
+  // and the 9pt half-width column orphaned words. The split is kept ONLY for a resume
+  // that does not fit one page stacked; see `article` below. Rendered once here, through
+  // the ordinary switch, so the wrapped sections are byte-identical to how each prints alone.
   const achievementsHtml = renderSection('achievements', resume);
   // The right column, rendered the same way.
   const certificationsHtml = renderSection('certifications', resume);
@@ -577,7 +612,7 @@ export function renderResumeHtml(resume: ResolvedResume): string {
   // Split ONLY when the tailoring asked for both AND both rendered something. One kind
   // alone, or one with no entries, prints exactly as before: a half-empty two-column
   // box would read as a missing section.
-  const split = resume.section_order.includes('achievements')
+  const canSplit = resume.section_order.includes('achievements')
     // Both kinds listed...
     && resume.section_order.includes('certifications')
     // ...and both non-empty (wrapSection returns '' for an empty list).
@@ -585,8 +620,9 @@ export function renderResumeHtml(resume: ResolvedResume): string {
     // The right column needs content too.
     && certificationsHtml !== '';
   // Sections render in the order the tailoring decided — order is data, never
-  // recovered by sorting here.
-  const sections = resume.section_order
+  // recovered by sorting here. A function of `split` so the stacked and the split
+  // layouts are built by the same code and differ only in the pair's slot.
+  const sectionsFor = (split: boolean): string => resume.section_order
     .map((kind, index) => {
       // Any kind outside the pair, or no split at all: the ordinary path.
       if (!split || (kind !== 'achievements' && kind !== 'certifications')) return renderSection(kind, resume);
@@ -612,11 +648,19 @@ export function renderResumeHtml(resume: ResolvedResume): string {
   // lang="en" helps PDF text extraction pick the right word-breaking rules.
   // The article on its own first, because it is what the page-fit model measures: the same
   // markup prints at every step; only the CSS differs.
-  const article = `<article class="resume">
+  const articleFor = (split: boolean): string => `<article class="resume">
 <h1 class="resume__name">${escapeHtml(resume.identity.full_name)}</h1>${headline}
 ${renderContact(resume.identity)}
-${sections}
+${sectionsFor(split)}
 </article>`;
+  // Stacked first: the ATS-safe layout.
+  const stacked = articleFor(false);
+  // The split only when there is a pair to split AND the stacked article does not fit one
+  // page even at the readable minimum rung, the same question fitsOnePage asks. So the
+  // tailor's fit budget and this choice can never disagree: whichever layout fits is printed.
+  const article = canSplit && !flowFits(flowOf(stacked), TYPOGRAPHY_LADDER[TYPOGRAPHY_LADDER.length - 1]!)
+    ? articleFor(true)
+    : stacked;
   // The widest step at which the article fits one page (the readable minimum when none does).
   // Step 0 adds nothing, so a resume that already fits is byte-identical to before.
   // No CRLF normalisation needed: the model splits text on \s+, which swallows a stray \r.

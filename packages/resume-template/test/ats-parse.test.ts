@@ -270,13 +270,16 @@ test('ATS parse — a project with two links reads as two separate labels', () =
   assert.ok(project !== undefined, 'the fixture has no project — this assertion would be vacuous');
   assert.ok(project.links.length >= 2, 'the fixture project has fewer than two links — the case under test is not present');
 
-  // The labels must land on the same extracted line (they are inline siblings)...
-  const linkLine = lines.find((line) => project.links.every((link) => line.includes(link.label)));
-  assert.ok(linkLine !== undefined, 'the project link labels do not survive extraction on one line');
+  // Since 2026-12-02 a project link prints its short URL (scheme and www stripped), so a
+  // parser gets the address itself; this is the text the extractor must read.
+  const shown = project.links.map((link) => link.url.replace(/^https?:\/\/(?:www\.)?/i, '').replace(/\/+$/, ''));
+  // The URLs must land on the same extracted line (they are inline siblings)...
+  const linkLine = lines.find((line) => shown.every((url) => line.includes(url)));
+  assert.ok(linkLine !== undefined, 'the project link URLs do not survive extraction on one line');
   // ...and must NOT be fused into a single token. Checked by concatenation
   // rather than by asserting the separator character, because the failure being
   // guarded against is 'nothing between them', whichever way it was produced.
-  const fused = project.links.map((link) => link.label).join('');
+  const fused = shown.join('');
   assert.ok(!linkLine.includes(fused), `link labels extract as the single token "${fused}" — the separator is invisible to a parser`);
 });
 
@@ -342,6 +345,9 @@ test('ATS parse — the achievements | certifications split reads left column fi
   clone['certifications'][0]['links'] = [{ id: 'lnk_c1', label: 'Meta credential', url: 'https://example.com/c1' }];
   // The second cert gets its own link too, so every cert is checked.
   clone['certifications'][1]['links'] = [{ id: 'lnk_c2', label: 'NPTEL credential', url: 'https://example.com/c2' }];
+  // Since 2026-12-02 the split is only a page-fit fallback (stacked is the default), so the
+  // resume is made too long to stack: forty copies of the projects overflow every rung.
+  clone['projects'] = Array.from({ length: 40 }, () => clone['projects']).flat();
   // Extracted exactly as the main document is.
   const html = renderResumeHtml(clone as typeof resume);
   // Non-vacuity: this really is a split render.

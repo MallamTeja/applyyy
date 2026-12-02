@@ -126,7 +126,9 @@ export const syntheticResume = {
       field: 'Computer Science and Engineering',
       start_display: '2022',
       end_display: '2026',
-      grade_display: 'CGPA 8.4 / 10',
+      // null since 2026-12-02: no CGPA on any resume (Teja, 2026-11-25), and renderResumePdf's
+      // pre-send gate now refuses a CGPA line, so a fixture carrying one could never render.
+      grade_display: null,
       // Empty: coursework rarely earns its space against real projects, and the
       // empty-bullets branch is worth rendering at least once.
       bullets: [],
