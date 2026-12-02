@@ -20,7 +20,7 @@ import { test } from "node:test";
 // Strict, so a missing key never compares equal to a key holding `undefined`.
 import assert from "node:assert/strict";
 // Extension-suffixed specifier so this runs under Deno and `node --test` alike.
-import { createTailorer, orderByJdRelevance, shapeSkillGroups, SKILLS_MAX_GROUPS, SKILLS_MIN_GROUPS, SKILLS_PER_GROUP_CAP, skillTwinKey, TAILOR_REQUIRED_ARRAY_KEYS } from "./tailorer.ts";
+import { createTailorer, orderByJdRelevance, shapeSkillGroups, SKILLS_MAX_GROUPS, SKILLS_MIN_GROUPS, SKILLS_PER_GROUP_MIN, skillTwinKey, TAILOR_REQUIRED_ARRAY_KEYS } from "./tailorer.ts";
 // The one-line width model the shaper filled with until 2026-11-21; kept to prove the 2-line engine goes past it.
 import { skillGroupFitsOneLine } from "../../../../packages/resume-template/src/index.ts";
 // The 2-line engine (2026-11-21): the line counter at every rung, and the ladder itself.
@@ -170,8 +170,21 @@ test("an honest tailoring carries its raw refs for the Auditor", async () => {
   if (outcome.kind !== "tailored") return;
   // The raw ref-based output, before resolution. The Auditor's summary-ref check
   // (detector.ts:503) reads `tailor_refs` and could never fire while nothing kept these.
-  // Plus the header role title the tailor adds from the posting (rule 5, 2026-11-08), so the rebuild prints it too.
-  assert.deepEqual(outcome.refs, { ...HONEST_TAILORING, headline_title: "Backend Engineer Intern" });
+  // Plus the header role title the tailor adds (S46, 2026-11-24: the master's HELD role, never the posting's title), so
+  // the rebuild prints it too. MASTER holds only "Backend Intern"; the posting's "Backend Engineer Intern" was never held.
+  assert.deepEqual(outcome.refs, { ...HONEST_TAILORING, headline_title: "Backend Intern" });
+});
+
+test("S46: the header prints a HELD role, never the posting's title (live d1fc6656 printed 'Golang Software Engineer')", async () => {
+  // The same honest answer; the posting's title is a role (and tech) MASTER never held.
+  const outcome = await tailorerReturning(JSON.stringify(HONEST_TAILORING))({ ...POSTING, jobTitle: "Golang Software Engineer" });
+  // Narrow for the compiler; a refusal here would be a different bug.
+  assert.equal(outcome.kind, "tailored");
+  // Narrowed.
+  if (outcome.kind !== "tailored") return;
+  // The stored title is the master's own role (no held title shares a word with the posting), so the rebuild and the
+  // PDF print neither the Go claim nor a role never held (Teja 2026-11-24 14:55).
+  assert.equal(outcome.refs.headline_title, "Backend Intern");
 });
 
 test("a tailoring citing a ref absent from the master is refused, not thrown", async () => {
@@ -846,8 +859,8 @@ test("summary variant: a picked variant flows through the tailorer into the stor
   if (outcome.kind !== "tailored") return;
   // The pick is stored as held, so tailor_refs rebuilds this resume.
   assert.equal(outcome.refs.summary_variant, "variant-swe");
-  // The header names the role applied for (rule 5, 2026-11-08), over the variant's own headline.
-  assert.equal(outcome.resume.identity.headline, "Backend Engineer Intern");
+  // The header names the HELD role (S46, 2026-11-24), over the variant's own headline.
+  assert.equal(outcome.resume.identity.headline, "Backend Intern");
 });
 
 // The control: a reply whose summary_variant is not a string is malformed, not quietly the default.
@@ -1024,7 +1037,7 @@ test("AI group (2026-11-12): R5 seven model-picked AI skills fill the one line f
   // outranks a core skill; every core skill the master holds is on the line.
   for (const name of SKILL_PROFILE.groups.find((g) => g.category === "AI")!.core) assert.ok(ai.includes(aiId(name)), `core ${name} missing`);
   // At most two printed lines (the compact skills block), by the same model the PDF is fitted with, at most 7.
-  assert.ok(ai.length <= SKILLS_PER_GROUP_CAP && TYPOGRAPHY_LADDER.every((_, i) => skillGroupLineCount("AI", ai.map((ref) => master.skills.find((s) => s.id === ref)!.name), i) <= 2), "the AI group passes two lines");
+  assert.ok(TYPOGRAPHY_LADDER.every((_, i) => skillGroupLineCount("AI", ai.map((ref) => master.skills.find((s) => s.id === ref)!.name), i) <= 2), "the AI group passes two lines");
   // Every pick that lost its seat is reported dropped, none silently.
   assert.deepEqual(shaped.dropped.filter((ref) => aiPicks.includes(ref)), aiPicks.filter((ref) => !ai.includes(ref)), "a pick past the line was not reported");
 });
@@ -1102,21 +1115,24 @@ test("skills line (2026-11-21): L1 a model that picks all 9 Testing skills gets 
   // Every group on the page: at most two lines, at most 7.
   for (const [category, names] of groups) {
     // At most the cap.
-    assert.ok(names.length <= SKILLS_PER_GROUP_CAP, `${category} holds ${names.length} > ${SKILLS_PER_GROUP_CAP}`);
+    // Line-fill (Teja 2026-11-24 14:55): never under min(6, what the master holds in the group); the cap of 10 is gone.
+    assert.ok(names.length >= Math.min(SKILLS_PER_GROUP_MIN, master.skills.filter((s) => s.category === category).length), `${category} holds ${names.length} < 6`);
     // Two printed lines at most at every typography rung.
     assert.ok(twoLines(category, names), `${category} passes two lines: ${names.join(", ")}`);
   }
-  // FULL: no unseated Testing skill would still fit in the two lines (unless the cap is reached). "Testing" itself is
+  // FULL (line-fill, 2026-11-24): no unseated Testing skill fits without adding a line; the group fills its line, no cap. "Testing" itself is
   // the dropped twin of "Unit Testing" (live profile), so it is out by rule, not for room.
   const unseated = TESTING_V41.filter((n) => !testing.includes(n) && n !== "Testing");
-  // At the cap, or nothing left fits.
-  assert.ok(testing.length === SKILLS_PER_GROUP_CAP || unseated.every((n) => !twoLines("Testing & Quality", [...testing, n])), `the Testing group has room left: ${testing.join(", ")}`);
+  // The group's line count at its widest typography rung, so "fits" means fits at every rung.
+  const linesOf = (names: readonly string[]): number => Math.max(...TYPOGRAPHY_LADDER.map((_, i) => skillGroupLineCount("Testing & Quality", names, i)));
+  // Every unseated name would push the group onto another line.
+  assert.ok(unseated.every((n) => linesOf([...testing, n]) > linesOf(testing)), `the Testing group has room left: ${testing.join(", ")}`);
   // And the four skills the posting names hold the first seats (a tie of "mentioned"; core pytest leads the tie).
   assert.deepEqual(testing.slice(0, 4), ["pytest", "JUnit", "Integration Testing", "API Testing"]);
 });
 
 // L2 THE CAP: a group of nine very short names fits nine on a line, but shows seven.
-test("skills line (2026-11-21): L2 thirteen short skills that would all fit two lines still stop at the cap of 10", () => {
+test("skills line (line-fill 2026-11-24): L2 thirteen short skills that fit the group's lines all print (the cap of 10 is gone)", () => {
   // Thirteen short Languages names (re-pinned 2026-11-21 for the cap of 10: nine no longer reach the cap).
   const short = ["C", "R", "Go", "SQL", "Java", "HTML", "CSS", "Rust", "Bash", "Perl", "Lua", "Dart", "Zig"];
   // Non-vacuity: all thirteen fit two lines at every rung, so only the cap can stop them.
@@ -1125,8 +1141,8 @@ test("skills line (2026-11-21): L2 thirteen short skills that would all fit two 
   const master: MasterProfile = { ...MASTER, skills: [...short.map((name, i) => ({ id: `ln-${i}`, name, category: "Languages" })), ...AI_SKILL_NAMES_V32.map((name) => ({ id: aiId(name), name, category: "AI" }))] };
   // The model picks all thirteen.
   const shaped = shapeSkillGroups({ ...HONEST_TAILORING, skills: short.map((_, i) => ({ ref: `ln-${i}` })) }, master, "Systems engineer: C, Go, SQL.");
-  // Exactly the cap.
-  assert.equal(lineGroupsOf(shaped.profile.skills, master).get("Languages")?.length, SKILLS_PER_GROUP_CAP);
+  // All thirteen: only the line limits a group now (Teja 2026-11-24 14:55).
+  assert.equal(lineGroupsOf(shaped.profile.skills, master).get("Languages")?.length, short.length);
 });
 
 // L3 TWINS: v41 holds "Express.js" and "express js"; a filled line must not print both.
@@ -1210,23 +1226,22 @@ function engine(skills: readonly string[], jd: string, profile: SkillProfile) {
 
 test("engine constants: >= 5 groups of up to 10 skills (Teja 2026-11-21 14:41), up to 7 groups (2026-11-21), groups may wrap to 2 lines (2026-11-18)", () => {
   // Up to 10 per group (Teja 2026-11-21 14:41: "increase that cap to 3 more skills in each"; was 7 since 2026-11-12).
-  assert.equal(SKILLS_PER_GROUP_CAP, 10);
+  assert.equal(SKILLS_PER_GROUP_MIN, 6);
   // At least 5 groups.
   assert.equal(SKILLS_MIN_GROUPS, 5);
   // Up to 7 groups (orch ruling 2026-11-21: Teja's 11-12 ruling sets no group max; his ideals have 7 groups, 25 of 26).
   assert.equal(SKILLS_MAX_GROUPS, 7);
-  // The live profile never sets a group above the cap.
-  assert.ok(SKILL_PROFILE.groups.every((g) => g.max <= SKILLS_PER_GROUP_CAP), "a profile row above the cap");
-  // And every live row uses the full cap of 10 (the ruling raised every group, not some).
-  assert.ok(SKILL_PROFILE.groups.every((g) => g.max === SKILLS_PER_GROUP_CAP), "a profile row below the cap of 10");
+  // No live row sets a count cap: the rendered line is the only limit (line-fill, 2026-11-24; was a cap of 10).
+  assert.ok(SKILL_PROFILE.groups.every((g) => g.max === Number.POSITIVE_INFINITY), "a live profile row with a count cap");
   // The AI row keeps its floor of 5.
   assert.equal(SKILL_PROFILE.groups.find((g) => g.category === PAGE_FIT_FLOORS.aiSkillsCategory)?.min, PAGE_FIT_FLOORS.minAiSkills);
 });
 
 test("CORE: a profile's core skills ship even when the JD never names them and the model never picked them", () => {
-  // Tools core = Postman, Git, in a group of only 2 seats; the posting names Jira, not them. Without the core rule the
-  // JD-named Jira and then master order (Jira, Slack) would take both seats, so this is red on revert.
-  const { groups, shaped } = engine(["l-go"], "Requirements:\n- Go and Jira", { ...EMPTY_PROFILE, groups: [{ category: "Tools", core: ["Postman", "Git"], min: 2, max: 2, order: 1 }] });
+  // Tools core = Postman, Git, in a group of only 2 seats; the posting MENTIONS Jira, not them. Without the core rule the
+  // JD-named Jira and then master order (Jira, Slack) would take both seats, so this is red on revert. Jira sits OUTSIDE
+  // the requirements since S32 (2026-11-23): a REQUIRED Jira now outranks core (skills-must-have.test.ts pins that).
+  const { groups, shaped } = engine(["l-go"], "Tickets are tracked in Jira.\nRequirements:\n- Go", { ...EMPTY_PROFILE, groups: [{ category: "Tools", core: ["Postman", "Git"], min: 2, max: 2, order: 1 }] });
   // Exactly the two core skills (core ships first; the JD fill only takes seats the core leaves).
   assert.deepEqual([...(groups.get("Tools") ?? [])].sort(), ["Git", "Postman"], `Tools = ${groups.get("Tools")}`);
   // Reported as added (never silent).
@@ -1293,8 +1308,8 @@ test("TWO LINES: a group seats more than one printed line holds, never more than
   assert.ok(!skillGroupFitsOneLine("Testing & Quality", q), `still one line: ${q}`);
   // Never a third line at any rung.
   assert.ok(TYPOGRAPHY_LADDER.every((_, i) => skillGroupLineCount("Testing & Quality", q, i) <= 2));
-  // And within the cap.
-  assert.ok(q.length <= SKILLS_PER_GROUP_CAP);
+  // And never under the per-group floor of 6.
+  assert.ok(q.length >= SKILLS_PER_GROUP_MIN);
 });
 
 test("MAX: a profile row's max caps its group below 7", () => {

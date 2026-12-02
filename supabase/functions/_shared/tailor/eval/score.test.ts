@@ -34,7 +34,8 @@ const JD = "Backend Engineer. You will build Python services on PostgreSQL and s
 function good(overrides: Partial<EvalResume> = {}): EvalResume {
   // The passing baseline.
   return {
-    headline: "Backend Engineer",
+    // S46: a title the master HOLDS (its experience role or an approved title), never the posting's own.
+    headline: "Backend Engineer Intern",
     summary: "Engineer who builds Python APIs on PostgreSQL. Shipped a service used by 40 clinics.",
     skills: [
       { name: "Python", group: "Languages" }, { name: "TypeScript", group: "Languages" },
@@ -102,13 +103,15 @@ test("each rule fails on its own, named, so a table can say what broke", () => {
   }
 });
 
-test("rules that read the job do not apply without one: no JD, no keyword rule; no job title, no headline rule", () => {
-  // An ideal with no matching row has neither (7 of the 33 live ideals): a missing input is not a failure (§6).
-  const score = scoreResume(good({ headline: "Platform Wizard" }), { jd: "", jobTitle: null, master: MASTER });
-  // Neither job rule ran, so neither failed.
+test("the keyword rule does not apply without a JD; the headline rule (S46: held titles) applies with or without a job title", () => {
+  // An ideal with no matching row has no JD (7 of the 33 live ideals): a missing input is not a failure (§6).
+  const score = scoreResume(good(), { jd: "", jobTitle: null, master: MASTER });
+  // The keyword rule did not run, and the held headline passes.
   assert.deepEqual(score.failedRules, []);
-  // And they are not counted as applied: 12 rules with the job, 10 without.
-  assert.equal(score.rulesApplied, scoreResume(good(), CTX).rulesApplied - 2);
+  // Only the keyword rule is not counted: the headline is judged against the master, which is always there.
+  assert.equal(score.rulesApplied, scoreResume(good(), CTX).rulesApplied - 1);
+  // A headline nobody held fails even with no job title.
+  assert.deepEqual(scoreResume(good({ headline: "Platform Wizard" }), { jd: "", jobTitle: null, master: MASTER }).failedRules, ["headline"]);
 });
 
 test("skills are compared with a target by alias-folded name: precision, recall and most-needed-first order", () => {

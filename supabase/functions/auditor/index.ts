@@ -227,7 +227,8 @@ Deno.serve(withErrorBoundary("applyy-auditor", async (req: Request): Promise<Res
       // updated_at is the stamp the drop write is guarded by; the embed carries the gate's inputs.
       // ats_job_id and BOARD_HINT_SELECT (pending R, 2026-11-21): without the hint paths the Ashby locks read as empty here.
       // created_at (r4, 2026-11-21): the oldest queued copy of a posting owns it; a newer twin drops as already_applied.
-      .select(`id, status, updated_at, created_at, jobs(title, description_raw, location_raw, min_experience_years, discovered_via, ats_job_id, ${BOARD_HINT_SELECT})`)
+      // salary_min/max/currency (S20, 2026-11-24): the re-gate's salary band; unselected, every row reads "no salary" and keeps.
+      .select(`id, status, updated_at, created_at, jobs(title, description_raw, location_raw, min_experience_years, discovered_via, ats_job_id, salary_min, salary_max, salary_currency, ${BOARD_HINT_SELECT})`)
       // Approved rows are read only to be reported; regate-queue.ts never moves them.
       .in("status", ["awaiting_approval", "approved"]);
     // An unread queue is a failed run, never "nothing to drop".
@@ -314,7 +315,8 @@ Deno.serve(withErrorBoundary("applyy-auditor", async (req: Request): Promise<Res
     // (left) embed, not `!inner`: a row whose job is missing must surface as a per-row failure,
     // not vanish from the queue (auditorPreGateDrop throws on a null embed).
     // ats_job_id + BOARD_HINT_SELECT (which carries ats_provider): the already-applied key (W2) and the Ashby hints (R).
-    .select(`id, status, tailored_profile, tailor_refs, jobs(title, description_raw, location_raw, min_experience_years, discovered_via, ats_job_id, ${BOARD_HINT_SELECT})`)
+    // salary_min/max/currency (S20, 2026-11-24): the pre-gate re-check's salary band reads them (absent = keep).
+    .select(`id, status, tailored_profile, tailor_refs, jobs(title, description_raw, location_raw, min_experience_years, discovered_via, ats_job_id, salary_min, salary_max, salary_currency, ${BOARD_HINT_SELECT})`)
     // `audit_clean`/`audit_flagged` are only ever left behind by a failed second hop
     .in("status", ["tailored", "audit_clean", "audit_flagged"])
     // Narrow to the one requested row; the status filter stays, so a wrong-status id yields
@@ -557,9 +559,10 @@ Deno.serve(withErrorBoundary("applyy-auditor", async (req: Request): Promise<Res
 
       // THE MASTER-FACTS GATE (tailor #5 parcel 1, 2026-11-21; master-facts.ts): every printed employer, role, date,
       // school, project and award line must be the pinned master's (or an allow-listed Aczen title), and the headline
-      // must pass the headline rule against this job's title. FamPay reached Teja retitled "Data Analyst Intern" with
-      // this auditor silent. Same exit and same failure handling as the content rules above; a throw is a per-row failure.
-      const factsDrop = auditorMasterFactsDrop(resume, pinned.master, (row.jobs as unknown as AuditorJobEmbed | null)?.title ?? null);
+      // must be a title the master says he HELD (S46, Teja 2026-11-24 14:55; no job-title argument any more). FamPay
+      // reached Teja retitled "Data Analyst Intern" with this auditor silent. Same exit and same failure handling as the
+      // content rules above; a throw is a per-row failure.
+      const factsDrop = auditorMasterFactsDrop(resume, pinned.master);
       // A misstated fact: off the queue through the same `tailored -> failed` edge.
       if (factsDrop !== null) {
         // The auditor's one non-audit edge; no new transition, no migration.

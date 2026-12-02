@@ -241,3 +241,46 @@ test("AI group (2026-11-10): on a page tight enough to trim, the fit takes bulle
   // THE RULING, after the trim: still min(5, 8) = 5 AI skills.
   assert.ok(aiCount(outcome.resume) >= 5, `AI skills on the stored resume after the page fit: ${aiCount(outcome.resume)}, needs 5`);
 });
+
+// --- LINE-FILL vs ONE PAGE (Teja 2026-11-24 14:55: "min 6, then fill the line"). The fill is a target; one page wins.
+// Seven full groups plus thirty long bullets: the skills block is as tall as the fill makes it, the page overflows, and
+// the fit must take BULLETS (skills are never page-trimmed) until it fits, with every group still at its floor.
+
+// Seven groups of real master names, each holding more than six, so every group fills its line.
+const FULL_GROUPS: Readonly<Record<string, readonly string[]>> = {
+  // Short names: the line, not the floor, stops this one.
+  Languages: ["JavaScript", "Python", "TypeScript", "SQL", "Java", "C", "HTML", "CSS", "Go", "Rust"],
+  // Mixed lengths.
+  Frameworks: ["Node.js", "FastAPI", "React.js", "LangChain", "Flask", "Express.js", "Next.js", "Django"],
+  // Mixed lengths.
+  Databases: ["PostgreSQL", "Redis", "MySQL", "pgvector", "DBMS", "Supabase", "MongoDB", "SQLite"],
+  // Long names: six wrap onto a second line, which the fill then fills.
+  "DevOps & Cloud": ["Docker", "AWS", "Google Cloud Platform", "CI/CD & GitHub Actions", "Microsoft Azure", "Monitoring", "Kubernetes", "Terraform"],
+  // Short names.
+  Tools: ["Git", "GitHub", "Postman", "Cursor", "Claude Code", "Swagger/OpenAPI", "VS Code", "Jira"],
+  // Long names.
+  "Testing & Quality": ["Code review", "Unit Testing", "pytest", "JUnit", "Debugging & Troubleshooting", "Integration Testing", "Playwright Testing"],
+  // The AI group: its ruling (>= 5) must survive the fit too.
+  AI: ["AI Agents & Workflows", "RAG Pipelines", "Prompt Engineering", "Context Engineering", "Tool Calling & Guardrails", "LLM/SLM API Integration", "Multi-Agent Systems", "Prompt Caching", "Quantization"],
+};
+
+test("line-fill (2026-11-24): seven filled skill groups and an overflowing page: bullets go, the page fits, every group keeps >= 6", async () => {
+  // The AI fixture's master, its skills swapped for the seven full groups (ids derived from the names).
+  const master = { ...aiMaster(30), skills: Object.entries(FULL_GROUPS).flatMap(([category, names]) => names.map((name) => ({ id: `fill:${name}`, name, category }))) } as MasterProfile;
+  // The model's answer: every bullet cited verbatim, two skill picks (the engine seats the rest).
+  const answer = { schema_version: 1, master_version: AI_MASTER_VERSION, section_order: ["skills", "experience"], summary: null, skills: [{ ref: "fill:Python" }, { ref: "fill:Docker" }], experience: [{ ref: "exp_backend", bullets: master.experience[0]!.bullets.map((b) => ({ ref: b.id, text: b.text })) }], projects: [], education: [], achievements: [], certifications: [] };
+  // The real pipeline, with a fake model that returns exactly that answer.
+  const outcome = await createTailorer({ callLlm: () => Promise.resolve(JSON.stringify(answer)), master, masterVersion: AI_MASTER_VERSION })(AI_BACKEND_POSTING);
+  // Tailored, not refused.
+  assert.equal(outcome.kind, "tailored", JSON.stringify(outcome));
+  // Narrowed.
+  if (outcome.kind !== "tailored") return;
+  // The fit really ran: bullets were taken (or the fixture no longer overflows and proves nothing).
+  assert.ok(outcome.pageFitTrimmed.length > 0, "nothing trimmed: the fixture no longer overflows");
+  // One page wins, by the renderer's own model.
+  assert.ok(fitsOnePage(outcome.resume), "the stored resume is over one page");
+  // Every trimmed item is a bullet, never a skill.
+  assert.ok(outcome.pageFitTrimmed.every((t) => !t.ref.startsWith("fill:")), JSON.stringify(outcome.pageFitTrimmed));
+  // Every group still holds the floor of 6 (each holds more than six in the master).
+  for (const category of Object.keys(FULL_GROUPS)) assert.ok(outcome.resume.skills.filter((s) => s.category === category).length >= 6, `${category} under 6 after the fit`);
+});

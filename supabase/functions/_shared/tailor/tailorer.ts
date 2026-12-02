@@ -34,15 +34,16 @@ import { buildBulletRewritePrompt, buildTailorPrompt, type TailorPrompt } from "
 import { validateTailoredProfile, type TailorViolation } from "./validator.ts";
 // The posting's skill terms, deterministic and vocabulary-gated, for selected_jd_keywords.
 import { AI_VOCABULARY_TERMS, canonicalSkillTerm, classifyJd, extractJdKeywords, JD_TIER_WEIGHT, jdTierOf, keywordAppearsIn, type JdTier } from "./jd-keywords.ts";
-// The two-line group fill (2026-11-21, compact skills block): the same width model the page fit counts height with.
-import { fillSkillLines } from "../../../../packages/resume-template/src/page-fit.ts";
+// The group fill and its line counter (2026-11-24 line-fill): the same width model the page fit counts height with,
+// so "the line is full" here and "the page fits" there are one measurement.
+import { fillSkillLines, skillGroupLineCount, TYPOGRAPHY_LADDER } from "../../../../packages/resume-template/src/page-fit.ts";
 // The skill preference profile (core, never-list, twins, aliases) as data.
 import { SKILL_PROFILE, type SkillProfile } from "./skill-profile.ts";
 // Stored postings may be raw HTML; every reader here sees the text (N1, 2026-11-07).
 import { postingText } from "./posting-text.ts";
 // The one-page rule: the same pure trimmer the web runs live after every edit.
 // The content rules: cap/top-up before the gate, the check after the fit, the cited-variant pick (2026-11-08).
-import { checkContentRules, cleanRoleTitle, enforceContentRules, pickCitedVariant, type ContentRuleChange } from "./content-rules.ts";
+import { checkContentRules, enforceContentRules, pickCitedVariant, pickHeldTitle, type ContentRuleChange } from "./content-rules.ts";
 import { fitToOnePage, PAGE_FIT_FLOORS, withoutTrimmed, type TrimItem } from "./page-trim.ts";
 // The contract, reached through this stream's single re-export module. Nothing here
 // redefines one of these — a redefined type does not fail, it drifts.
@@ -173,12 +174,16 @@ export function dedupeRepeatedRefs(tailored: TailoredProfile): { readonly profil
  *   - NEVER-LIST (same ruling): a profile `never` skill is blocked, whatever the JD or the model says. Reported as dropped.
  *   - MOST-NEEDED FIRST (2026-11-18 21:47): inside a group, JD-required > preferred > mentioned > core > the rest; groups
  *     ordered by how much of the JD they cover (tier-weighted). Projects and achievements: orderByJdRelevance below.
- *   - GROUP SIZE (2026-11-12 13:57, "at least 5 skill groups with each having up to 7 skills"; the per-group cap raised to 10 on
- *     2026-11-21 14:41, "increase that cap to 3 more skills in each"): >= SKILLS_MIN_GROUPS
- *     groups, at most SKILLS_MAX_GROUPS, each up to min(profile max, SKILLS_PER_GROUP_CAP). The 11-11 floors (every group
- *     >= 4, the leading two >= 6, once called SKILLS_PER_GROUP_FLOOR) are gone; so is the 11-12 ONE-LINE rule:
- *   - COMPACT SKILLS BLOCK (2026-11-18, newer than 11-12's one line): a group may wrap to SKILL_GROUP_MAX_LINES (2) lines,
- *     filled by fillSkillLines, the width model the page fit itself uses, so the tailor and the page never disagree.
+ *   - GROUP COUNT (2026-11-12 13:57, "at least 5 skill groups"): >= SKILLS_MIN_GROUPS groups, at most SKILLS_MAX_GROUPS.
+ *   - LINE-FILL (Teja 2026-11-24 14:55, "Skills per group = min 6, then fill the line: add the most JD-relevant master
+ *     skills until the group's rendered line is full (6-8+ depending on width)"): each group seats min(SKILLS_PER_GROUP_MIN,
+ *     what the master holds) in selection order, then keeps adding the next most relevant names while the group still
+ *     prints on the SAME number of lines those six took (one, or two when six long names wrap). It REPLACED the 11-11
+ *     "4-6 per group" floors and the 11-21 count cap of 10 (SKILLS_PER_GROUP_CAP, "increase that cap to 3 more skills in
+ *     each"; 7 from 11-12): the printed line is the limit now, not a count. The 11-18 COMPACT SKILLS BLOCK still bounds it:
+ *     no group passes SKILL_GROUP_MAX_LINES (2), measured by fillSkillLines, the width model the page fit itself uses, so
+ *     the tailor and the page never disagree. One page still wins: only bullets are page-trimmed (page-trim.ts), and a
+ *     group never takes a line the six did not already need, so the fill never makes a page taller than the floor does.
  *   - THE AI GROUP (2026-11-10 12:14): always seated when the master has one, >= PAGE_FIT_FLOORS.minAiSkills (5), the most
  *     JD-relevant AI skills first, from the master only. Its floor is the AI profile row's `min`.
  *   - MASTER ONLY: every seated ref is a master skill; a profile core name the master lacks matches nothing and is skipped.
@@ -186,9 +191,10 @@ export function dedupeRepeatedRefs(tailored: TailoredProfile): { readonly profil
  * WHAT IS DATA (skill-profile.ts): core lists, per-group min/max/order, never-list, twin spellings, JD aliases. WHAT IS
  * CODE (here): how they combine. Runs BEFORE the validator, so the stored tailor_refs re-validate to exactly the stored
  * resume (rebuildOriginal in web tailoredEdits.ts depends on that). Every ref added or dropped is reported, never silent. */
-// The most skills one group shows: 10 since Teja 2026-11-21 14:41 ("i wanna increase that cap to 3 more skills in each"),
-// 7 from 2026-11-12 13:57. The two-line limit (SKILL_GROUP_MAX_LINES) still binds first when the names run long.
-export const SKILLS_PER_GROUP_CAP = 10;
+// The fewest skills a group shows when the master holds that many: 6 since Teja 2026-11-24 14:55 ("min 6, then fill the
+// line"). Applies to every group, profile row or not; a row `min` only matters above it (the AI row's 5 is now below it).
+// No count CAP exists any more (SKILLS_PER_GROUP_CAP = 10 was removed the same day): the filled line is the limit.
+export const SKILLS_PER_GROUP_MIN = 6;
 // The most groups one resume shows, and the target the engine FILLS to (orch ruling 2026-11-21, measured by peer 4 r4):
 // Teja's 2026-11-12 13:57 ruling is ">= 5 groups, up to 7 skills each" with no group maximum ("max 6" was the 11-11 code,
 // not a ruling); his ideals carry 7 groups (25 of 26) and his chat-edited finals 6.7. Filling to 7 still printed 108/108
@@ -256,8 +262,13 @@ export function shapeSkillGroups(tailored: TailoredProfile, master: MasterProfil
   const orderOf = (c: string): number => rowOf.get(c)?.order ?? Number.MAX_SAFE_INTEGER;
   // Groups that hold at least one eligible skill: an all-never group is never seated.
   const seatable = categories.filter((c) => eligible.some((s) => s.category === c));
-  // Covered groups first by coverage; then the model's groups in the model's order; then profile order; master order last (stable sort).
-  const ranked = [...seatable].sort((a, b) => (coverage.get(b) ?? 0) - (coverage.get(a) ?? 0) || modelRank(a) - modelRank(b) || orderOf(a) - orderOf(b));
+  // A skill the posting REQUIRES (S32, 2026-11-23, Teja: a JD must-have the master holds is never dropped).
+  const isRequired = (skill: { readonly name: string; readonly category: string }): boolean => tierOf(skill) === "required";
+  // The groups holding a must-have. Coverage alone let three "mentioned" skills outweigh one required one: Cisco's React.js
+  // (required) lost the Frameworks seat to Testing & Quality, which the posting only mentions.
+  const holdsRequired = new Set(seatable.filter((c) => eligible.some((s) => s.category === c && isRequired(s))));
+  // Must-have groups first; then coverage; then the model's groups in the model's order; then profile order; master order last (stable sort).
+  const ranked = [...seatable].sort((a, b) => Number(holdsRequired.has(b)) - Number(holdsRequired.has(a)) || (coverage.get(b) ?? 0) - (coverage.get(a) ?? 0) || modelRank(a) - modelRank(b) || orderOf(a) - orderOf(b));
   // Covered groups are always candidates; uncovered ones fill up to SKILLS_MAX_GROUPS (2026-11-21: was SKILLS_MIN_GROUPS,
   // which left a median of 5 groups against Teja's 7 and dropped the core of Databases / Tools / CS Fundamentals).
   const covered = ranked.filter((c) => (coverage.get(c) ?? 0) > 0);
@@ -265,7 +276,9 @@ export function shapeSkillGroups(tailored: TailoredProfile, master: MasterProfil
   const filler = ranked.filter((c) => !covered.includes(c)).slice(0, Math.max(0, SKILLS_MAX_GROUPS - covered.length));
   // The groups in page order, capped at SKILLS_MAX_GROUPS.
   const seated0 = [...covered, ...filler].slice(0, SKILLS_MAX_GROUPS);
-  // The AI group always holds a seat when the master has one: where coverage put it, else the last seat.
+  // The AI group always holds a seat when the master has one: where coverage put it, else the last seat. Must-have groups rank
+  // first (S32), so the last seat goes to a group holding no must-have whenever one is seated; only 7 must-have groups plus
+  // an uncovered AI group (AI >= 5 is also Teja's ruling) cannot all fit, and then the last must-have group yields.
   const seated = seatable.includes(aiCategory) && !seated0.includes(aiCategory) ? [...seated0.slice(0, SKILLS_MAX_GROUPS - 1), aiCategory] : seated0;
   // The model's resolvable picks, by ref: a seat tie-break after core and the JD.
   const picked = new Set(tailored.skills.filter(({ ref }) => byId.has(ref)).map(({ ref }) => ref));
@@ -275,8 +288,8 @@ export function shapeSkillGroups(tailored: TailoredProfile, master: MasterProfil
   for (const category of seated) {
     // Its profile row, if any.
     const row = rowOf.get(category);
-    // Its size cap: the row's max, never above the global cap.
-    const max = Math.min(row?.max ?? SKILLS_PER_GROUP_CAP, SKILLS_PER_GROUP_CAP);
+    // Its count cap: only a profile row's own max (data, for a deliberate small group); without one, the line decides.
+    const max = row?.max ?? Number.POSITIVE_INFINITY;
     // Its core, in profile order, as master skills of THIS group (a core name the master lacks matches nothing).
     const core = (row?.core ?? []).flatMap((name) => eligible.filter((s) => s.category === category && s.name === name));
     // Core position, for the display order.
@@ -284,23 +297,33 @@ export function shapeSkillGroups(tailored: TailoredProfile, master: MasterProfil
     // The rest of the group, JD-tier first, then the model's picks, then master order.
     const rest = eligible.filter((s) => s.category === category && !coreRank.has(s.id)).sort((a, b) =>
       weightOf(b) - weightOf(a) || Number(picked.has(b.id)) - Number(picked.has(a.id)) || (masterIndex.get(a.id) ?? 0) - (masterIndex.get(b.id) ?? 0));
-    // SELECTION order: core first (Teja: "each group ships a fixed core, then fills ... with JD-ranked master skills").
-    const candidates = [...core, ...rest];
+    // SELECTION order: must-haves first (S32: never dropped for a core name), then core (Teja: "each group ships a fixed
+    // core, then fills ... with JD-ranked master skills"), then the JD-ranked rest. Array sort is stable, so each part
+    // keeps its own order; when the group is full, the least JD-relevant names are the ones left out.
+    const candidates = [...core, ...rest].sort((a, b) => Number(isRequired(b)) - Number(isRequired(a)));
     // One spelling per canonical term (vocabulary twins such as "Express.js" / "express js"), first in selection order.
     const keys = new Set<string>();
     // Filtered in selection order.
     const unique = candidates.filter((s) => { const k = skillTwinKey(s.name); if (keys.has(k)) return false; keys.add(k); return true; });
-    // The group filled to at most two printed lines at every rung, and at most `max` names.
-    let names = fillSkillLines(category, unique.map((s) => s.name), max);
-    // The group's floor (the AI row's 5), capped at what the master can supply.
-    const floor = Math.min(row?.min ?? 0, unique.length, max);
+    // The group's names in selection order: the order both the floor and the fill take them in.
+    const ranked = unique.map((s) => s.name);
+    // The group's floor: 6 (2026-11-24) or a higher row min, capped at what the master supplies and the row's own max.
+    const floor = Math.min(Math.max(SKILLS_PER_GROUP_MIN, row?.min ?? 0), unique.length, max);
+    // FLOOR FIRST: the first `floor` names in selection order, within the two-line block (a name that would add a third
+    // line is skipped for a later one, so a long name never costs the group its floor).
+    let names = fillSkillLines(category, ranked, floor);
     // Under the floor (long names): refill with the shortest remaining names; real master skills either way.
     if (names.length < floor) {
       // The unseated names, shortest first (stable, so selection order breaks a length tie).
-      const spare = unique.map((s) => s.name).filter((n) => !names.includes(n)).sort((a, b) => a.length - b.length);
+      const spare = ranked.filter((n) => !names.includes(n)).sort((a, b) => a.length - b.length);
       // The same two-line rule; the seated names already fit, so they stay.
-      names = fillSkillLines(category, [...names, ...spare], max);
+      names = fillSkillLines(category, [...names, ...spare], floor);
     }
+    // THE LINE the floor ended on: the most lines it prints on at any rung (1, or 2 when six long names wrap).
+    const lines = Math.max(1, ...TYPOGRAPHY_LADDER.map((_, index) => skillGroupLineCount(category, names, index)));
+    // FILL THAT LINE: the next names in selection order (must-haves, core, then JD-ranked) while the group stays on those
+    // lines at every rung; one that would wrap is skipped for a shorter later one. The floor's names lead, so they stay.
+    names = fillSkillLines(category, [...names, ...ranked.filter((n) => !names.includes(n))], max, lines);
     // The seated skills, back from names (unique, so a name names one skill).
     const seatedSkills = names.map((n) => unique.find((s) => s.name === n)!);
     // DISPLAY order (2026-11-18 21:47): JD tier, then core position, then the model's picks, then master order.
@@ -310,7 +333,7 @@ export function shapeSkillGroups(tailored: TailoredProfile, master: MasterProfil
   }
   // The refs added: seated, not a model pick.
   const added = chosen.filter((ref) => !picked.has(ref));
-  // The model's resolvable picks that did not get a seat (group not shown, never-list, twin, line or cap), reported.
+  // The model's resolvable picks that did not get a seat (group not shown, never-list, twin, full line or a row max), reported.
   const dropped = [...picked].filter((ref) => !chosen.includes(ref));
   // The seated entries; a model pick keeps its own object.
   const pool = chosen.map((ref) => tailored.skills.find((k) => k.ref === ref) ?? { ref });
@@ -651,9 +674,11 @@ export function createTailorer(deps: TailorDeps): Tailorer {
     const { profile: enforcedRaw, changes: contentRuleChanges } = enforceContentRules(pickCitedVariant(shaped, deps.master), deps.master, jdKeywords);
     // MOST-NEEDED FIRST (2026-11-18 21:47): projects and achievements ordered by JD relevance; which ones ship is unchanged.
     const enforced = orderByJdRelevance(enforcedRaw, deps.master, input.jobDescription);
-    // Rule 5 (2026-11-08): the header names the role applied for, cleaned of seniority; stored in the refs so the
-    // rebuild prints the same title. No usable title: the refs stay as they were and the headline falls back as before.
-    const roleTitle = cleanRoleTitle(input.jobTitle);
+    // S46 (Teja 2026-11-24 14:55, "Site Reliability Engineer"? "nope"): the header names a role the candidate HELD, the
+    // held title closest to the job title, never the job's own title (rule 5 of 2026-11-08 printed it, so live rows read
+    // "Golang Software Engineer"). Stored in the refs so the rebuild prints the same title. Null only for a master with
+    // no printable held role: the refs stay as they were and the headline falls back to the owner's own words.
+    const roleTitle = pickHeldTitle(input.jobTitle, deps.master);
     // The profile the gate sees and the row stores.
     const tailored: TailoredProfile = roleTitle === null ? enforced : { ...enforced, headline_title: roleTitle };
 

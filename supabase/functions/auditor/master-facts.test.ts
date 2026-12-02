@@ -36,7 +36,7 @@ function resume(): ResolvedResume {
   return {
     schema_version: 1,
     master_version: 47,
-    identity: { full_name: "Teja Mallam", headline: "Backend Engineer", email: "t@example.com", phone: null, location: "Hyderabad", links: [] },
+    identity: { full_name: "Teja Mallam", headline: "Backend Engineer Intern", email: "t@example.com", phone: null, location: "Hyderabad", links: [] },
     section_order: ["experience", "projects", "education", "achievements", "certifications"],
     summary: null,
     skills: [],
@@ -48,18 +48,16 @@ function resume(): ResolvedResume {
   };
 }
 
-// The job the row was tailored for.
-const JOB = "Backend Engineer - Payments";
 
-test("a resume whose facts are the master's own, with an allow-listed Aczen title and a traced headline, passes", () => {
+test("a resume whose facts are the master's own, with an allow-listed Aczen title and a held-title headline, passes", () => {
   // Untouched.
-  assert.equal(auditorMasterFactsDrop(resume(), master(), JOB), null);
+  assert.equal(auditorMasterFactsDrop(resume(), master()), null);
   // An allow-listed title in place of the master role.
   const titled = resume();
   // Mutable copy for the test (the contract types are readonly).
   (titled.experience as { role: string }[])[0]!.role = "Backend Engineer Intern";
   // Still passes.
-  assert.equal(auditorMasterFactsDrop(titled, master(), JOB), null);
+  assert.equal(auditorMasterFactsDrop(titled, master()), null);
 });
 
 test("a retitled role, a renamed company or a moved date is dropped as master_facts, each named", () => {
@@ -72,7 +70,7 @@ test("a retitled role, a renamed company or a moved date is dropped as master_fa
   // Moved start.
   (r.experience as { role: string; company: string; start_display: string }[])[0]!.start_display = "Jan 2025";
   // The verdict.
-  const drop = auditorMasterFactsDrop(r, master(), JOB);
+  const drop = auditorMasterFactsDrop(r, master());
   // One drop, with every broken fact named.
   assert.equal(drop?.code, "master_facts");
   // Each named.
@@ -89,7 +87,7 @@ test("education, project, award and certification display fields are checked too
   // An entry the master does not hold.
   (r.projects as { ref: string }[])[0]!.ref = "proj_ghost";
   // The verdict names all three.
-  const reason = auditorMasterFactsDrop(r, master(), JOB)?.reason ?? "";
+  const reason = auditorMasterFactsDrop(r, master())?.reason ?? "";
   // Each.
   for (const part of ["International Winner", "M.Tech", "proj_ghost"]) assert.ok(reason.includes(part), reason);
 });
@@ -100,29 +98,33 @@ test("the headline: the master's or a variant's own headline passes; a team name
   // Master headline.
   (own.identity as { headline: string | null }).headline = "Software Engineer";
   // Passes.
-  assert.equal(auditorMasterFactsDrop(own, master(), JOB), null);
+  assert.equal(auditorMasterFactsDrop(own, master()), null);
   // A variant's headline, the owner's words.
   (own.identity as { headline: string | null }).headline = "AI Product Engineer";
   // Passes.
-  assert.equal(auditorMasterFactsDrop(own, master(), JOB), null);
+  assert.equal(auditorMasterFactsDrop(own, master()), null);
+  // S46 (Teja 2026-11-24 14:55): the posting's own title is a role never held, so it is dropped now.
+  (own.identity as { headline: string | null }).headline = "Backend Engineer";
+  // Dropped, naming the held titles.
+  assert.match(auditorMasterFactsDrop(own, master())?.reason ?? "", /not a role the master holds/);
   // A headline the job never offered.
   (own.identity as { headline: string | null }).headline = "Data Scientist";
   // Dropped with the headline rule's reason.
-  assert.match(auditorMasterFactsDrop(own, master(), JOB)?.reason ?? "", /headline/);
+  assert.match(auditorMasterFactsDrop(own, master())?.reason ?? "", /headline/);
 });
 
 test("a missing resume or master throws (a per-row failure), never a pass", () => {
   // No resume.
-  assert.throws(() => auditorMasterFactsDrop(null, master(), JOB));
+  assert.throws(() => auditorMasterFactsDrop(null, master()));
   // No master.
-  assert.throws(() => auditorMasterFactsDrop(resume(), null, JOB));
+  assert.throws(() => auditorMasterFactsDrop(resume(), null));
 });
 
 test("index.ts runs the master-facts gate after content rules, before the audit, and moves a hit to failed", () => {
   // The auditor's source.
   const source = readFileSync(new URL("./index.ts", import.meta.url), "utf8");
-  // The call, fed the pinned master and the job title.
-  const call = source.indexOf("auditorMasterFactsDrop(resume, pinned.master,");
+  // The call, fed the resume and the pinned master only (the job-title argument was dropped with S46).
+  const call = source.indexOf("auditorMasterFactsDrop(resume, pinned.master)");
   // Present.
   assert.ok(call > 0, "auditorMasterFactsDrop call missing");
   // After the content-rules gate and before the audit.

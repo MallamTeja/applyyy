@@ -11,7 +11,7 @@ import assert from "node:assert/strict";
 // The runner the whole functions suite uses.
 import { test } from "node:test";
 // The module under test.
-import { checkContentRules, cleanRoleTitle, enforceContentRules, pickCitedVariant } from "./content-rules.ts";
+import { checkContentRules, enforceContentRules, pickCitedVariant } from "./content-rules.ts";
 // The real tailorer, so the integration tests exercise the shipped wiring.
 import { createTailorer } from "./tailorer.ts";
 // The real gate, to prove every top-up resolves.
@@ -325,71 +325,14 @@ test("tailor picks the cited summary variant instead of failing (LSEG 2b7db9a2)"
   if (outcome.kind === "tailored") assert.deepEqual([outcome.refs.summary_variant, outcome.resume.summary], ["variant-ai", "Engineer building LLM features with TypeScript."]);
 });
 
-test("header role title is the role applied for, cleaned of seniority, never invented", () => {
-  // Seniority and level words go; the qualifier after the separator goes.
-  assert.equal(cleanRoleTitle("Senior Software Engineer II - Payments (Remote)"), "Software Engineer");
-  // "Intern" is the role, so it stays.
-  assert.equal(cleanRoleTitle("Software Engineer Intern, Bangalore"), "Software Engineer Intern");
-  // Hyphenated words and tech symbols survive.
-  assert.equal(cleanRoleTitle("Sr. Full-Stack Engineer | Node.js"), "Full-Stack Engineer");
-  // Nothing usable: null, so the old headline stands.
-  assert.equal(cleanRoleTitle("Lead"), null);
-  // Only the approved seniority words go: "Junior" is a level he holds, so it stays.
-  assert.equal(cleanRoleTitle("Junior Data Scientist"), "Junior Data Scientist");
-  // Markup can never reach the header: no role noun in it, so nothing prints (it was "script x /script" before 2026-11-09).
-  assert.equal(cleanRoleTitle("<script>x</script>"), null);
-});
-
-test("header role title is singular, a whole role phrase, never a fragment (2026-11-09 QA rows)", () => {
-  // d0a7d313: a plural posting title still names ONE role for this candidate.
-  assert.equal(cleanRoleTitle("Backend Interns"), "Backend Intern");
-  // d45c3ba6: the role is the noun phrase; the "with <stack>" tail is a qualifier, not part of the role.
-  assert.equal(cleanRoleTitle("Java Developer with Angular , Spring Hibernate"), "Java Developer");
-  // 4bd46605: the first segment names a team, not a role; the segment that holds the role noun wins.
-  assert.equal(cleanRoleTitle("Models Infrastructure Platform Enablement (Python + React), Multi-Asset  Strategies & Solutions (MASS), Analyst"), "Analyst");
-  // Same failure, live: a team or org prefix before " - " used to become the whole headline.
-  assert.equal(cleanRoleTitle("GTSM - Site Reliability Engineer"), "Site Reliability Engineer");
-  // A year before the role is not the role either.
-  assert.equal(cleanRoleTitle("2027 - Software Engineering Intern, AMER"), "Software Engineering Intern");
-  // No role noun anywhere: null, so the variant's or the master's headline prints as before.
-  assert.equal(cleanRoleTitle("Python full stack + AWS (ETL)"), null);
-});
-
-test("header keeps a trailing Intern segment, without its season or year (Teja, 2026-11-09 17:02 IST)", () => {
-  // The intern word sat after a comma, so the role alone printed "Software Engineer" for an internship.
-  assert.equal(cleanRoleTitle("Software Engineer, Intern"), "Software Engineer Intern");
-  // A season beside the intern word is not part of the role; the team code in brackets is dropped as before.
-  assert.equal(cleanRoleTitle("Software Engineer (CPD) - Winter Intern"), "Software Engineer Intern");
-  // Year, season and "Co-op" go; "Internship" stays as is (the closed list does not map it to "Intern").
-  assert.equal(cleanRoleTitle("Summer 2027 Software Engineering Internship/Co-op"), "Software Engineering Internship");
-  // Already an intern title: nothing appended twice.
-  assert.equal(cleanRoleTitle("Backend Intern"), "Backend Intern");
-  // No intern word anywhere: nothing appended, ever.
-  assert.equal(cleanRoleTitle("Software Engineer"), "Software Engineer");
-  // A later segment that holds MORE than an intern word is a qualifier, not the intern marker.
-  assert.equal(cleanRoleTitle("Software Engineer - Intern Platform Team"), "Software Engineer");
-});
-
-test("header singularising touches only the closed list of role nouns", () => {
-  // Words that END in s but are not plurals survive untouched beside a role noun.
-  assert.equal(cleanRoleTitle("Sales Engineer"), "Sales Engineer");
-  // "Analytics" is a field, not "Analytic"s.
-  assert.equal(cleanRoleTitle("Analytics Engineer"), "Analytics Engineer");
-  // Only the role noun is singularised; "Business" keeps its s.
-  assert.equal(cleanRoleTitle("Business Analysts"), "Business Analyst");
-  // "DevOps" keeps its s; the plural role noun after it does not.
-  assert.equal(cleanRoleTitle("DevOps Engineers"), "DevOps Engineer");
-  // "Kubernetes" keeps its s.
-  assert.equal(cleanRoleTitle("Kubernetes Developer"), "Kubernetes Developer");
-});
-
-test("tailor header names the role applied for (rule 5)", async () => {
+test("tailor header names the HELD title closest to the role applied for (S46, Teja 2026-11-24 14:55)", async () => {
   // A senior-titled posting for an early-career candidate.
   const outcome = await tailorerReplying(greedyAnswer())({ ...POSTING, jobTitle: "Senior Backend Engineer II (Payments)" });
   // Stored.
   assert.equal(outcome.kind, "tailored", JSON.stringify(outcome));
-  // The header prints the role without the seniority, and the refs carry it for the rebuild.
-  if (outcome.kind === "tailored") assert.deepEqual([outcome.resume.identity.headline, outcome.refs.headline_title], ["Backend Engineer", "Backend Engineer"]);
+  // The header prints the held Backend title (never the posting's "Backend Engineer", a role never held), and the
+  // refs carry it for the rebuild. Was "Backend Engineer" under rule 5 (2026-11-08).
+  if (outcome.kind === "tailored") assert.deepEqual([outcome.resume.identity.headline, outcome.refs.headline_title], ["Backend Engineer Intern", "Backend Engineer Intern"]);
 });
 
 test("every tailored resume prints a summary: a missing one is the most JD-matched variant's own paragraph", () => {

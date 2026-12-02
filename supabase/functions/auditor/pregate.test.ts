@@ -283,8 +283,8 @@ describe("auditor index wiring (pending R + W2)", () => {
     const { readFileSync } = await import("node:fs");
     // index.ts beside this file, independent of the cwd.
     const source = readFileSync(new URL("./index.ts", import.meta.url), "utf8");
-    // Both embeds (regate_queue and the main run) end with the job id and the hint fragment.
-    assert.equal(source.match(/jobs\(title, description_raw, location_raw, min_experience_years, discovered_via, ats_job_id, \$\{BOARD_HINT_SELECT\}\)/g)?.length, 2);
+    // Both embeds (regate_queue and the main run) end with the job id, the S20 salary columns and the hint fragment.
+    assert.equal(source.match(/jobs\(title, description_raw, location_raw, min_experience_years, discovered_via, ats_job_id, salary_min, salary_max, salary_currency, \$\{BOARD_HINT_SELECT\}\)/g)?.length, 2);
     // History is read through the screener's own query.
     assert.match(source, /supabaseScreenQueries\(db as unknown as \{ from\(table: string\): unknown \}, new Date\(\)\)\.applicationHistory\(\)/);
     // Each tailored row is checked against it.

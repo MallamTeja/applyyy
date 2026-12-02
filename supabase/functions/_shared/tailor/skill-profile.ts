@@ -26,9 +26,12 @@ export interface SkillGroupPreference {
   readonly category: string;
   // Skills that ship on every resume with this group, in this order of preference, before any JD fill.
   readonly core: readonly string[];
-  // The fewest skills the group shows when the master holds that many (the AI group's 5 is Teja's 2026-11-10 ruling).
+  // The fewest skills the group shows when the master holds that many. The engine floor SKILLS_PER_GROUP_MIN (6, Teja
+  // 2026-11-24 14:55) applies on top, so a row min only matters above 6 (the AI row's 5 is Teja's 2026-11-10 ruling, kept
+  // as the record of that rule; the engine's 6 now exceeds it).
   readonly min: number;
-  // The most skills the group shows (Teja 2026-11-21 14:41: up to 10, "3 more skills in each"; 7 from 2026-11-12).
+  // The most skills the group shows. Since Teja 2026-11-24 14:55 ("min 6, then fill the line") the live rows set no count:
+  // the printed line is the limit. A finite max is for a deliberately small group (tests pin the rule with one).
   readonly max: number;
   // Tie-break position when two groups cover the JD equally (lower first); from the median order on Teja's resumes.
   readonly order: number;
@@ -46,10 +49,12 @@ export interface SkillProfile {
   readonly aliases: Readonly<Record<string, readonly string[]>>;
 }
 
-// The group size cap for every row: 10 since Teja 2026-11-21 14:41 ("increase that cap to 3 more skills in each"), was 7.
-const MAX = 10;
-// The ordinary floor: four skills read as a real group; fewer only when the master holds fewer.
-const MIN = 4;
+// No count cap for any live row since Teja 2026-11-24 14:55 ("fill the line"): the line is the limit. Infinity, not a
+// number, so every reader's min(max, ...) means "no cap" with no second code path. Was 10 (2026-11-21), 7 (2026-11-12).
+const MAX = Number.POSITIVE_INFINITY;
+// The ordinary floor: 6 since Teja 2026-11-24 14:55 ("min 6"; was 4, the 11-11 "4-6 per group"). Equal to the engine's
+// SKILLS_PER_GROUP_MIN, which also covers a group with no row; fewer only when the master holds fewer.
+const MIN = 6;
 
 /** The live profile. Edit THIS (never the engine) to change which skills ship. */
 export const SKILL_PROFILE: SkillProfile = {
@@ -69,7 +74,9 @@ export const SKILL_PROFILE: SkillProfile = {
     // Tools: Git 100%, GitHub 100%, Postman 94%, Cursor 78%, Claude Code 61% (Swagger/OpenAPI 88% fills next by master order).
     { category: "Tools", core: ["Git", "GitHub", "Postman", "Cursor", "Claude Code"], min: MIN, max: MAX, order: 7 },
     // CS Fundamentals: all five 86-100% on Teja's resumes.
-    { category: "CS Fundamentals", core: ["System Design (LLD/HLD)", "DSA", "OOP", "Operating Systems", "Computer Networks"], min: MIN, max: MAX, order: 8 },
+    // Both spellings: master v53 (S42b, Teja 2026-11-24 13:38) renames OS/CN; a core name the master lacks matches
+    // nothing (tailorer.ts core lookup), so listing both is safe on v52 and v53 and survives the deploy-before-SQL gap.
+    { category: "CS Fundamentals", core: ["System Design (LLD/HLD)", "DSA", "OOP", "Operating Systems", "Operating Systems (OS)", "Computer Networks", "Computer Networks (CN)"], min: MIN, max: MAX, order: 8 },
     // Testing & Quality: Code review 85%, pytest 81%; Unit Testing is the kept twin of "Testing".
     { category: "Testing & Quality", core: ["Code review", "Unit Testing", "pytest"], min: MIN, max: MAX, order: 9 },
     // Machine Learning: no stable core; JD fill only.
@@ -94,7 +101,13 @@ export const SKILL_PROFILE: SkillProfile = {
     "DSA": ["data structures", "algorithms"],
     "OOP": ["object-oriented", "object oriented", "OOPS"],
     "Operating Systems": ["operating system"],
+    // v53 spelling (S42b): the same JD phrases as the pre-v53 name, so the rename loses no JD weight.
+    "Operating Systems (OS)": ["operating system"],
     "Computer Networks": ["computer networking", "networking", "TCP/IP"],
+    // v53 spelling (S42b).
+    "Computer Networks (CN)": ["computer networking", "networking", "TCP/IP"],
+    // S42a (v53 adds Kubernetes): JDs and titles write "K8s" (live Canonical 5c4d63bd "Software Engineer - Python and K8s").
+    "Kubernetes": ["K8s"],
     "System Design (LLD/HLD)": ["system design", "distributed systems", "low-level design", "high-level design"],
     "DBMS": ["database management", "DBMS"],
     "REST APIs": ["REST", "RESTful", "REST API"],

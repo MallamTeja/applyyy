@@ -200,9 +200,9 @@ export function scoreResume(resume: EvalResume, ctx: EvalContext): EvalScore {
   const allowed = ctx.master.experience.flatMap((node) => EXPERIENCE_TITLE_ALLOW_LIST[node.id] ?? []);
   // Applies only when there is a list and a title to check.
   if (allowed.length > 0 && resume.aczenTitle !== null) rules.push(["title_allowed", allowed.includes(resume.aczenTitle)]);
-  // The headline, by the shipped rule (null = pass); no headline at all fails. Applies only with a job title to trace
-  // to: without one, checkHeadline passes only the fallbacks, which would fail an ideal for a missing input (§6).
-  if (ctx.jobTitle !== null) rules.push(["headline", resume.headline !== null && checkHeadline(resume.headline, ctx.jobTitle) === null]);
+  // The headline, by the shipped rule (null = pass); no headline at all fails. S46 (Teja 2026-11-24 14:55): judged
+  // against the master's HELD titles, not the job title, so it applies to every resume, job title or not.
+  rules.push(["headline", resume.headline !== null && checkHeadline(resume.headline, ctx.master) === null]);
   // The summary rules: present first, the rest only when there is text to read.
   rules.push(["summary_present", resume.summary !== null && resume.summary.trim() !== ""]);
   // Only with text.

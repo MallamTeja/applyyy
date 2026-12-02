@@ -1,65 +1,85 @@
-// The resume headline rule (Teja, 2026-11-18 21:47: "AI writes the whole-resume title"; findings doc section 7):
-// a job title, never a team name, never bare "Intern", never more senior than the job's. The model may now write it,
-// so code checks it against the job title it came from. These tests pin the rule, and pin that every headline the
-// existing code path (cleanRoleTitle) produces still passes, so old rows and today's tailor are not refused.
+// The resume headline rule, S46 (Teja, 2026-11-24 14:55: the headline never shows a role title he never held;
+// "Site Reliability Engineer"? "nope"). The headline is a HELD title (the master's experience role or a title Teja
+// approved for it), picked by closeness to the job title; checkHeadline passes only held titles. These tests pin the
+// pick on the live queue's own job titles (master v52) and pin that no job-title-only headline passes any more.
 import { test } from "node:test";
 // Strict comparisons.
 import assert from "node:assert/strict";
-// The rule under test, its fallback list, and the old producer it must agree with.
-import { checkHeadline, cleanRoleTitle, HEADLINE_FALLBACKS } from "./content-rules.ts";
+// The rule under test. A namespace import, so a build without the S46 exports fails each test by name.
+import * as headlineRules from "./content-rules.ts";
 
-test("a headline cut from the job title passes", () => {
-  // Tail dropped (keep7 app1 shape).
-  assert.equal(checkHeadline("Full-Stack Engineer", "Full-Stack Engineer - ElevenMusic"), null);
-  // A team segment first, the role later (keep7 app2 shape).
-  assert.equal(checkHeadline("Software Engineer", "Supabase - Software Engineer - Auth"), null);
-  // A plural role noun in the posting, singular on the resume.
-  assert.equal(checkHeadline("Backend Engineer", "Backend Engineers"), null);
-  // An internship keeps "Intern".
-  assert.equal(checkHeadline("Software Engineer Intern", "Software Engineer, Intern"), null);
+// The live master v52 experience (roles verbatim, 2026-11-24 SELECT); bullets are not read by the headline rule.
+const MASTER = { experience: [
+  { id: "exp_aczen", role: "Full Stack AI Engineer Intern", company: "Aczen Technologies" },
+  { id: "exp_student_tribe", role: "Technical Coordinator", company: "Student Tribe" },
+] } as unknown as Parameters<typeof headlineRules.pickHeldTitle>[1];
+
+test("S46: the held titles are the Aczen role, then its approved titles; a role-noun-free role is not one", () => {
+  // Master role first (the default), allow-list after it, deduplicated; "Technical Coordinator" names no role noun.
+  assert.deepEqual(headlineRules.heldTitles(MASTER), ["Full Stack AI Engineer Intern", "Software Engineer Intern", "Backend Engineer Intern", "AI Engineer Intern"]);
 });
 
-test("the four fallback titles pass for any job, and are exactly the spec's list", () => {
-  // The spec's fallbacks (keep7 SPEC.md, the Aczen titles without "Intern").
-  assert.deepEqual([...HEADLINE_FALLBACKS], ["Full Stack AI Engineer", "Software Engineer", "Backend Engineer", "AI Engineer"]);
-  // A posting whose own words make no clean title (keep7 app10 shape).
-  assert.equal(checkHeadline("Software Engineer", "Analyst I Software Engineering"), null);
-});
-
-test("a team name, a bare Intern, a senior title or a word the posting never used is refused, each with a reason", () => {
-  // No role noun: a team name (findings doc section 3).
-  assert.match(checkHeadline("Models Infrastructure Platform Enablement", "Models Infrastructure Platform Enablement") ?? "", /role/);
-  // Bare intern.
-  assert.match(checkHeadline("Intern", "Summer Intern 2026") ?? "", /intern/i);
-  // Seniority, even when the posting has it: the candidate holds none (stricter than "never above the JD's", on purpose).
-  assert.match(checkHeadline("Senior Software Engineer", "Senior Software Engineer") ?? "", /senior/i);
-  // A discipline the posting never named.
-  assert.match(checkHeadline("Data Scientist", "Backend Engineer - Payments") ?? "", /Data|Scientist/);
-  // Markup, never printed.
-  assert.notEqual(checkHeadline("<b>Engineer</b>", "Engineer"), null);
-});
-
-test("with no job title only a fallback passes (nothing to trace is not a pass)", () => {
-  // A fallback.
-  assert.equal(checkHeadline("Software Engineer", null), null);
-  // Anything else cannot be traced.
-  assert.notEqual(checkHeadline("Java Developer", null), null);
-});
-
-test("every headline cleanRoleTitle produces passes checkHeadline for the same title (old rows stay valid)", () => {
-  // Titles from cleanRoleTitle's own tests and live shapes.
-  const titles = [
-    "Senior Software Engineer II", "GTSM - Site Reliability Engineer", "Software Engineer, Intern", "Backend Engineers (Remote)",
-    "Data Scientist I", "Gen AI Engineer-AWS", "Java Developer with Angular , Spring Hibernate", "Summer 2026 Software Engineering Internship",
-    "Full-Stack Engineer (Frontend Leaning) - Studio", "Machine Learning Engineer | Search",
+test("S46 live queue: each job title picks the closest HELD title, never the job's own title", () => {
+  // Live awaiting_approval job titles (2026-11-24) -> the held title that must print.
+  const cases: [string, string][] = [
+    // Teja's own example: an un-held role title falls back to the master's real role.
+    ["Site Reliability Engineer", "Full Stack AI Engineer Intern"],
+    // S46's first leak: Go is not held, and neither is the plain title.
+    ["Go (Golang) Software Engineer, Developer Tooling and Containers", "Software Engineer Intern"],
+    // Tech and AI words: "software" and "ai" tie on hits, held order picks Software.
+    ["Python and Kubernetes Software Engineer - Data, Workflows, AI/ML & Analytics", "Software Engineer Intern"],
+    // AI: the shorter AI title wins over Full Stack AI (fewer unmatched words).
+    ["Applied AI Engineer, Enterprise AI", "AI Engineer Intern"],
+    // "Gen AI" folds to ai.
+    ["Engineering Intern – Gen AI for FP&A Platform", "AI Engineer Intern"],
+    // Full stack in the posting's spelling.
+    ["Full-Stack Engineer (Backend Leaning) - Creative Agents", "Full Stack AI Engineer Intern"],
+    // Backend.
+    ["Java Backend Developer", "Backend Engineer Intern"],
+    // SDE folds to software.
+    ["Associate SDE", "Software Engineer Intern"],
+    // Nothing shared: the master's own role.
+    ["Data Engineer", "Full Stack AI Engineer Intern"],
   ];
-  // Each title the old producer can clean.
-  for (const title of titles) {
-    // The old producer's headline.
-    const cleaned = cleanRoleTitle(title);
-    // Null means the old path printed the master's own headline, which the auditor accepts separately.
-    if (cleaned === null) continue;
-    // Must pass the new rule.
-    assert.equal(checkHeadline(cleaned, title), null, `${title} -> ${cleaned}`);
+  // Every case.
+  for (const [jobTitle, expected] of cases) assert.equal(headlineRules.pickHeldTitle(jobTitle, MASTER), expected, jobTitle);
+});
+
+test("S46: every picked title passes checkHeadline (the tailor never writes what the auditor refuses)", () => {
+  // A spread of postings, including one with no role at all.
+  for (const jobTitle of ["Site Reliability Engineer", "Applied AI Engineer", "Models Infrastructure Platform Enablement", "Senior Backend Engineer II"]) {
+    // The pick.
+    const picked = headlineRules.pickHeldTitle(jobTitle, MASTER);
+    // Always something for this master.
+    assert.notEqual(picked, null, jobTitle);
+    // And it passes.
+    assert.equal(headlineRules.checkHeadline(picked!, MASTER), null, `${jobTitle} -> ${picked}`);
   }
+});
+
+test("S46: a headline cut from the job title is refused even when it is the posting's exact title", () => {
+  // The live 3e326b98 headline: the posting's own words, a role never held.
+  assert.match(headlineRules.checkHeadline("Site Reliability Engineer", MASTER) ?? "", /not a role the master holds/);
+  // The old fallbacks without "Intern" were never held either.
+  assert.notEqual(headlineRules.checkHeadline("Software Engineer", MASTER), null);
+  // Tech leak shape.
+  assert.notEqual(headlineRules.checkHeadline("Golang Software Engineer", MASTER), null);
+  // Case-insensitive match on a held one passes.
+  assert.equal(headlineRules.checkHeadline("ai engineer intern", MASTER), null);
+});
+
+test("S46: a master with no printable held title gives null (the owner's own headline stands)", () => {
+  // Only a role-noun-free role.
+  const bare = { experience: [{ id: "exp_x", role: "Technical Coordinator", company: "X" }] } as unknown as Parameters<typeof headlineRules.pickHeldTitle>[1];
+  // No pick.
+  assert.equal(headlineRules.pickHeldTitle("Software Engineer", bare), null);
+  // And nothing passes the rule.
+  assert.notEqual(headlineRules.checkHeadline("Software Engineer", bare), null);
+});
+
+test("S46: a held title with a seniority word is never printed", () => {
+  // A data-entry slip in the master.
+  const senior = { experience: [{ id: "exp_y", role: "Senior Software Engineer", company: "Y" }] } as unknown as Parameters<typeof headlineRules.pickHeldTitle>[1];
+  // Not a held title the page may claim.
+  assert.deepEqual(headlineRules.heldTitles(senior), []);
 });

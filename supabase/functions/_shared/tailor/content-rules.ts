@@ -31,8 +31,9 @@ import type { MasterProfile, NodeId, ResolvedResume, TailoredBullet, TailoredPro
 import { keywordAppearsIn } from "./jd-keywords.ts";
 // The floors' one home: change a number there, nowhere else.
 import { PAGE_FIT_FLOORS } from "./page-trim.ts";
-// The header title shape the validator accepts, so cleanRoleTitle can only emit a printable title.
-import { ROLE_TITLE_SHAPE } from "./validator.ts";
+// The header title shape the validator prints, and the titles Teja approved per experience: together they say which
+// held titles a headline may name (S46), from the same list the validator prints an experience role from.
+import { EXPERIENCE_TITLE_ALLOW_LIST, ROLE_TITLE_SHAPE } from "./validator.ts";
 
 /** One thing enforceContentRules changed, for the tailor's event (never silent). */
 export interface ContentRuleChange {
@@ -258,107 +259,110 @@ export function enforceContentRules(
   return { profile: { ...tailored, ...(summaryVariant !== null ? { summary_variant: summaryVariant } : {}), section_order: sectionOrder, summary, projects, experience, certifications, achievements, education }, changes };
 }
 
-// Seniority words a posting's title can carry that the candidate does not hold (an early-career engineer applying
-// to "Senior Software Engineer II" is applying for the role, not the seniority). Exactly the list the orchestrator
-// approved on 2026-11-08 (Senior/Sr/Lead/Staff/Principal/II/III); "Intern" and "Junior" are roles he holds, so they stay.
+// Seniority words the candidate does not hold (Senior/Sr/Lead/Staff/Principal/II/III, the list approved 2026-11-08). A
+// held title carrying one is not printed: the master could only hold it by a data-entry slip, and the page never claims it.
 const SENIORITY_WORDS = /\b(senior|sr|lead|staff|principal|ii|iii)\b\.?/gi;
 
-// The nouns that make a phrase a ROLE (2026-11-09). A closed list on purpose: it decides which title segment is the
-// role, and it is the only thing ever singularised, so "Sales", "Analytics", "Business", "DevOps" and "Kubernetes"
-// keep their s. Trailing (s)? = the plural a posting uses for "we hire several"; the candidate applies for one.
+// The nouns that make a phrase a ROLE (2026-11-09). A closed list on purpose: a held "role" without one ("Technical
+// Coordinator") is not a job title an engineering headline can print, and these words never count as a title's
+// distinctive words when matching a held title to a posting (every candidate title shares "Engineer" / "Intern").
 const ROLE_NOUN = /\b(engineer|developer|intern|internship|analyst|scientist|architect|designer|programmer|consultant|researcher|tester|administrator|sde|swe|sre)(s)?\b/gi;
 
-// Words that date or frame an internship but never name the role (2026-11-09): a season, a year, "Co-op".
-// Removed from the headline, and ignored when deciding whether a later segment is ONLY an intern marker.
-const INTERN_FILLER = /\b(summer|winter|spring|fall|autumn|(?:19|20)\d{2}|co-?op)\b/gi;
-
-// A segment that, once filler and punctuation are gone, is nothing but the intern word.
-const INTERN_ONLY = /^(interns?|internship)$/i;
-
-// Any intern word, to know whether the chosen role already says it (no "Intern Intern").
-const HAS_INTERN = /\bintern(s|ship)?\b/i;
-
-/**
- * Rule 5 (Teja, 2026-11-08 15:46 IST): the header's role title is the role applied for, from the job title,
- * cleaned: the title is split at " - ", "|", ",", "(", "[", ":" and at " with " / " for " (team, location, req id,
- * stack tail), and the FIRST segment holding a role noun is the role (2026-11-09: "GTSM - Site Reliability
- * Engineer" printed "GTSM"). Seniority and level words go (never a seniority he lacks), a plural role noun becomes
- * singular, anything outside the validator's ROLE_TITLE_SHAPE goes. "Intern" stays: it is the role, not a seniority.
- * Null when no segment names a role, so the headline falls back as before (never a fragment).
- */
-export function cleanRoleTitle(jobTitle: string): string | null {
-  // Every qualifier-separated segment, in title order; " with " / " for " start a stack or team tail.
-  const segments = jobTitle.split(/\s[-–—|:]\s|[,(\[|:]|\s(?:with|for)\s/i);
-  // The first segment that names a role; a team, org, year or stack segment never becomes the headline.
-  // `.search`, not `.test`: ROLE_NOUN is global, and `.test` would carry lastIndex between segments; search ignores it.
-  const roleIndex = segments.findIndex((segment) => segment.search(ROLE_NOUN) !== -1);
-  // No role anywhere in the title: the variant's or the master's headline stands.
-  if (roleIndex === -1) return null;
-  // The role segment itself (findIndex proved it exists).
-  const role = segments[roleIndex]!;
-  // Teja, 2026-11-09 17:02 IST, "Keep 'Intern'": "Software Engineer, Intern" is an internship, so a LATER segment
-  // that is only an intern word (season/year/co-op aside) is carried onto a role that does not already say it.
-  const internAfter = !HAS_INTERN.test(role) && segments.slice(roleIndex + 1)
-    // Filler and punctuation stripped, so "Winter Intern" and "CPD) - Intern" reduce to the bare word.
-    .some((segment) => INTERN_ONLY.test(segment.replace(INTERN_FILLER, " ").replace(/[^A-Za-z]+/g, " ").trim()));
-  // Seniority words removed, plural role nouns made singular, characters outside the shape removed, spaces collapsed.
-  const cleaned = (internAfter ? `${role} Intern` : role)
-    // Never a seniority he lacks.
-    .replace(SENIORITY_WORDS, " ")
-    // A season, year or "Co-op" dates the posting; it is not the role.
-    .replace(INTERN_FILLER, " ")
-    // "Interns" -> "Intern": only a listed role noun loses its s, and only when the s is the plural.
-    .replace(ROLE_NOUN, (_match, noun: string) => noun)
-    // Markup, emoji, brackets: anything the validator would refuse.
-    .replace(/[^A-Za-z0-9 &+#./-]/g, " ")
-    // Collapsed so removed words leave no double spaces.
-    .replace(/\s+/g, " ")
-    // No edge whitespace, and no "/" or "-" a removed word left dangling ("Internship/Co-op" -> "Internship").
-    .replace(/^[\s/-]+|[\s/-]+$/g, "");
-  // Only a title the validator will print; otherwise the old headline stands.
-  return ROLE_TITLE_SHAPE.test(cleaned) ? cleaned : null;
-}
-
-// The headlines that pass for ANY job (keep7 SPEC.md, 2026-11-18): the Aczen allow-list titles without "Intern", for a
-// posting whose own words make no clean job title ("Analyst I Software Engineering"). Each names work the master shows.
-export const HEADLINE_FALLBACKS: readonly string[] = ["Full Stack AI Engineer", "Software Engineer", "Backend Engineer", "AI Engineer"];
-
-// Lowercase word tokens for the headline trace: "Full-Stack" -> full, stack (punctuation is formatting, not content).
+// Lowercase word tokens: "Full-Stack" -> full, stack (punctuation is formatting, not content).
 function titleWords(text: string): string[] {
   // Split on anything that is not a letter or digit; drop the empty edges.
   return text.toLowerCase().split(/[^a-z0-9]+/).filter((word) => word !== "");
 }
 
+// A posting's spellings of the words the held titles use, folded to the held title's word, so "Back-end", "SDE",
+// "GenAI" or "Machine Learning" can still pick the held title that names that work. Applied to the job title only.
+const POSTING_SPELLINGS: readonly (readonly [RegExp, string])[] = [
+  // "Full-Stack", "Fullstack", "full stack" -> the held "Full Stack".
+  [/\bfull[\s-]?stack\b/gi, " full stack "],
+  // "Back-end", "back end" -> the held "Backend".
+  [/\bback[\s-]?end\b/gi, " backend "],
+  // An SDE / SWE is a software engineer.
+  [/\b(sde|swe)\b/gi, " software "],
+  // The AI family a posting names without the letters "AI".
+  [/\b(machine learning|ml|llms?|gen\s?ai|genai|generative)\b/gi, " ai "],
+];
+
 /**
- * THE HEADLINE RULE (Teja, 2026-11-18 21:47: the AI writes the whole-resume title; findings doc section 7: "must be a
- * job title: not a team name, not bare Intern, never more senior than the JD's"). Null when the headline passes, else
- * the reason. It passes when it has the printable shape, names a role, is not only "Intern", carries no seniority word
- * (STRICTER than "never above the JD's", on purpose: the candidate is early-career and holds none, and cleanRoleTitle
- * already strips them), and is either a fallback title or made only of the job title's own words ("Intern" too when
- * the posting is an internship). `jobTitle` null: only a fallback passes, because nothing to trace is not a pass.
- * Every headline cleanRoleTitle produces passes this rule for the same title (content-rules-headline.test.ts).
+ * S46 (Teja, 2026-11-24 14:55: the headline never shows a role title he never held; "Site Reliability Engineer"?
+ * "nope"). The titles the master says the candidate HELD: each experience's own role, then the titles Teja approved
+ * for that experience (EXPERIENCE_TITLE_ALLOW_LIST, the same list the validator prints the role from), in that order,
+ * kept only when printable (ROLE_TITLE_SHAPE), naming a role noun and carrying no seniority word. Deduplicated
+ * case-insensitively, first spelling kept. Live master v52: "Full Stack AI Engineer Intern", "Software Engineer
+ * Intern", "Backend Engineer Intern", "AI Engineer Intern" ("Technical Coordinator" names no role noun).
  */
-export function checkHeadline(headline: string, jobTitle: string | null): string | null {
-  // The printable shape the validator already enforces.
-  if (!ROLE_TITLE_SHAPE.test(headline)) return `headline "${headline}" is not a printable job title`;
-  // Only an intern word (season and year aside): a status, not a job title.
-  if (INTERN_ONLY.test(headline.replace(INTERN_FILLER, " ").replace(/[^A-Za-z]+/g, " ").trim())) return `headline "${headline}" is only an intern word`;
-  // No role noun: a team or product name ("Models Infrastructure Platform Enablement"). `.search` ignores lastIndex.
-  if (headline.search(ROLE_NOUN) === -1) return `headline "${headline}" names no role (a team or product name?)`;
-  // A seniority word the candidate does not hold.
-  if (headline.search(SENIORITY_WORDS) !== -1) return `headline "${headline}" carries a seniority word`;
-  // A fallback passes for any job.
-  if (HEADLINE_FALLBACKS.some((title) => title.toLowerCase() === headline.toLowerCase())) return null;
-  // Nothing to trace the headline to.
-  if (jobTitle === null) return `headline "${headline}" cannot be traced: no job title`;
-  // The posting's words, each also without a plural s ("Engineers" -> "engineer").
-  const posted = new Set(titleWords(jobTitle).flatMap((word) => [word, word.replace(/s$/, "")]));
-  // "Intern" is the posting's own word when the posting is an internship.
-  if (HAS_INTERN.test(jobTitle)) posted.add("intern");
-  // Every headline word the posting does not hold, by its own form or without a plural s.
-  const foreign = titleWords(headline).filter((word) => !posted.has(word) && !posted.has(word.replace(/s$/, "")));
-  // A word the posting never used is a claim about the role nobody offered.
-  return foreign.length === 0 ? null : `headline "${headline}" uses words the job title does not: ${foreign.join(", ")}`;
+export function heldTitles(master: Pick<MasterProfile, "experience">): string[] {
+  // Every candidate, master role first so it wins a tie and is the default.
+  const all = master.experience.flatMap((node) => [node.role, ...(EXPERIENCE_TITLE_ALLOW_LIST[node.id] ?? [])]);
+  // Lowercased titles already kept, for the dedupe.
+  const seen = new Set<string>();
+  // The printable, role-naming, seniority-free titles, once each. `.search` ignores a global regex's lastIndex.
+  return all.filter((title) => {
+    // An absent role (old masters) or one the validator would refuse to print.
+    if (typeof title !== "string" || !ROLE_TITLE_SHAPE.test(title)) return false;
+    // Not a job title ("Technical Coordinator"), or a seniority the page never claims.
+    if (title.search(ROLE_NOUN) === -1 || title.search(SENIORITY_WORDS) !== -1) return false;
+    // Already kept under another spelling.
+    if (seen.has(title.toLowerCase())) return false;
+    // Kept, and remembered.
+    seen.add(title.toLowerCase());
+    // Printable.
+    return true;
+  });
+}
+
+/**
+ * S46: the header's role title is the HELD title closest to the posting (replaces rule 5 of 2026-11-08, which printed
+ * the job's own title, cleaned: live rows read "Site Reliability Engineer", "Golang Software Engineer"). Each held
+ * title's distinctive words (role nouns aside) are matched against the job title's words, after POSTING_SPELLINGS:
+ * most matches wins; a tie goes to the title with fewer unmatched words, then to held order. No match at all: the
+ * master's own role (heldTitles()[0]), the truest default. Null only when the master holds no printable title.
+ * Examples (live 2026-11-24): "Applied AI Engineer" -> "AI Engineer Intern"; "Java Backend Developer" -> "Backend
+ * Engineer Intern"; "Full-Stack Engineer (Backend Leaning)" -> "Full Stack AI Engineer Intern"; "Associate SDE" ->
+ * "Software Engineer Intern"; "Site Reliability Engineer" -> "Full Stack AI Engineer Intern".
+ */
+export function pickHeldTitle(jobTitle: string, master: Pick<MasterProfile, "experience">): string | null {
+  // The candidates, master role first.
+  const held = heldTitles(master);
+  // Nothing printable: the headline falls back to the owner's own words, as before.
+  if (held.length === 0) return null;
+  // The posting's words, with its spellings folded onto the held titles' words.
+  const posted = new Set(titleWords(POSTING_SPELLINGS.reduce((text, [pattern, word]) => text.replace(pattern, word), jobTitle)));
+  // A title's words that say WHAT work it is: the role nouns are shared by every candidate, so they never decide.
+  const distinctive = (title: string): string[] => titleWords(title.replace(ROLE_NOUN, " "));
+  // Each candidate's matched and unmatched counts, with its held order for the last tie-break.
+  const scored = held.map((title, order) => {
+    // The title's distinctive words.
+    const words = distinctive(title);
+    // How many of them the posting names.
+    const hits = words.filter((word) => posted.has(word)).length;
+    // The score row.
+    return { title, hits, misses: words.length - hits, order };
+  });
+  // No candidate shares a word with the posting: the master's own role.
+  if (scored.every((row) => row.hits === 0)) return held[0]!;
+  // Most matches, then fewest unmatched words (so "Applied AI Engineer" takes "AI Engineer Intern", not "Full Stack AI
+  // Engineer Intern"), then held order.
+  return [...scored].sort((a, b) => b.hits - a.hits || a.misses - b.misses || a.order - b.order)[0]!.title;
+}
+
+/**
+ * THE HEADLINE RULE (S46, Teja 2026-11-24 14:55): null when the headline is a title the master says the candidate
+ * held (heldTitles, case-insensitive), else the reason. Replaces the 2026-11-18 rule that passed any headline made of
+ * the job title's own words: that rule passed "Site Reliability Engineer" for an SRE posting, a role never held. The
+ * owner's own headlines (master / variant) are accepted by the caller (auditor/master-facts.ts), not here.
+ */
+export function checkHeadline(headline: string, master: Pick<MasterProfile, "experience">): string | null {
+  // The titles that may print.
+  const held = heldTitles(master);
+  // Held: passes.
+  if (held.some((title) => title.toLowerCase() === headline.trim().toLowerCase())) return null;
+  // Anything else is a claim about a role nobody held; the reason names what would have passed.
+  return `headline "${headline}" is not a role the master holds (held: ${held.join(", ") || "none"})`;
 }
 
 /**

@@ -10,7 +10,7 @@
 //
 // WHAT PASSES: a field equal to the master's (nullable fields compared as `?? null`), an Aczen role from the
 // validator's allow-list (EXPERIENCE_TITLE_ALLOW_LIST), and a headline that is the master's own, a variant's own, or
-// passes checkHeadline against the job title.
+// a title the master says the candidate HELD (checkHeadline, S46: Teja 2026-11-24 14:55, never a role he never held).
 //
 // WHY ONLY THE AUDITOR, NOT checkContentRules: checkContentRules is also the web edit gate (pageFitEdit.ts), and Teja's
 // chat `set_role` (2026-11-11) legitimately prints a title he dictated. The auditor only sees fresh tailor output
@@ -22,7 +22,7 @@
 import type { MasterProfile, ResolvedResume } from "../_shared/contracts/shared-types.ts";
 // The titles an experience may print instead of the master role (one list, shared with the validator).
 import { EXPERIENCE_TITLE_ALLOW_LIST } from "../_shared/tailor/validator.ts";
-// The headline rule (job title only, no seniority, not bare Intern).
+// The headline rule (S46: a held title only, from the master's experience roles and their approved titles).
 import { checkHeadline } from "../_shared/tailor/content-rules.ts";
 
 // The verdict: the broken facts named, or null when every printed fact is the master's.
@@ -38,7 +38,9 @@ function sameValue(printed: unknown, held: unknown): boolean {
 }
 
 // The gate. Throws on a missing resume or master (the caller's catch makes that a per-row failure, never a pass).
-export function auditorMasterFactsDrop(resume: ResolvedResume | null, master: MasterProfile | null, jobTitle: string | null): AuditorMasterFactsDrop {
+export function auditorMasterFactsDrop(resume: ResolvedResume | null, master: MasterProfile | null): AuditorMasterFactsDrop {
+  // No job-title parameter: since S46 the headline is judged against the master's held roles, never the job title.
+  // auditor/index.ts drops its third argument in the same commit (peer rules 2026-11-24 18:55).
   // Nothing to compare is not "faithful" (CLAUDE.md section 6).
   if (resume === null || resume === undefined) throw new Error("auditor master facts: no resolved resume for this row");
   // No master: every comparison would pass vacuously.
@@ -95,10 +97,10 @@ export function auditorMasterFactsDrop(resume: ResolvedResume | null, master: Ma
   const headline = resume.identity.headline ?? null;
   // The owner's headlines: the master's and each variant's.
   const owned = [master.identity.headline ?? null, ...(master.summary_variants ?? []).map((variant) => variant.headline)];
-  // Not the owner's: judged against the job title.
+  // Not the owner's: must be a title the master holds.
   if (headline !== null && !owned.includes(headline)) {
     // The rule's reason, or null.
-    const reason = checkHeadline(headline, jobTitle);
+    const reason = checkHeadline(headline, master);
     // Named.
     if (reason !== null) broken.push(reason);
   }

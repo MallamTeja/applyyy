@@ -5,8 +5,8 @@
 // web computes coverage as keywords-present / keywords-listed (diffAdapter.ts:322-337),
 // so this list is the DENOMINATOR of a number the operator trusts.
 //
-// WHY A VOCABULARY AND NOT EVERY TOKEN. `ats-simulator.ts`'s extractor returns every
-// non-stopword token: 448 of them for the live GitLab posting, starting "accelerate,
+// WHY A VOCABULARY AND NOT EVERY TOKEN. An every-token extractor (the old `ats-simulator.ts`, deleted in the
+// 2026-11-24 S44 dead-code cuts; in git history) returned every non-stopword token: 448 of them for the live GitLab posting, starting "accelerate,
 // accommodation, acquisition…" and including "ancestry", "armed" and "badge" from the
 // equal-opportunity boilerplate. As a denominator that pins coverage near zero for any
 // resume — a different wrong number, not a real one. A term counts here only if it is in
@@ -71,8 +71,9 @@ const SKILL_VOCABULARY: readonly SkillTerm[] = [
   // Bounded on both sides, so it is NOT found inside "PostgreSQL" or "MySQL".
   { term: "SQL", pattern: word("sql") },
   // Frameworks and protocols.
-  // UI library, with or without the .js suffix.
-  { term: "React", pattern: word("react(?:\\.js)?") },
+  // UI library, with or without the .js suffix, and written "ReactJS" (S32, 2026-11-23: Cisco's must-have "ReactJS" read as
+  // no React at all, so the tailor gave React.js JD weight 0 and its Frameworks group lost its seat).
+  { term: "React", pattern: word("react(?:\\.?js)?") },
   // Runtime, written "Node.js", "NodeJS" or "nodejs".
   { term: "Node.js", pattern: word("node\\.?js") },
   // React framework, written "Next.js" or "NextJS" (2026-11-21: missed before, plan §2 item 6).
@@ -161,7 +162,9 @@ const SKILL_VOCABULARY: readonly SkillTerm[] = [
   { term: "Monitoring", pattern: word("monitoring") },
   // Engineering practice, named only when a posting asks for it as a skill.
   // Only concrete test kinds, so "test" in prose ("put to the test") does not count.
-  { term: "Testing", pattern: word("unit tests?|integration tests?|end-to-end|automated (?:tests?|testing|coverage)|test automation") },
+  // "end-to-end" only with tests/testing (S32, 2026-11-23): ElevenLabs' "shipped a product end-to-end" made Testing a MUST-HAVE,
+  // which seated JUnit / Code review ahead of the full-stack languages and frameworks.
+  { term: "Testing", pattern: word("unit tests?|integration tests?|end-to-end (?:tests?|testing)|automated (?:tests?|testing|coverage)|test automation") },
   // JavaScript test runner (2026-11-21).
   { term: "Jest", pattern: word("jest") },
   // Reviewing others' code, a listed responsibility.
