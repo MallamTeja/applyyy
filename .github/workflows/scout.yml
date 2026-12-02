@@ -104,6 +104,10 @@ jobs:
           APPLYY_APP_USER_EMAIL: ${{ secrets.APPLYY_APP_USER_EMAIL }}
           # Its password: the reason this block is step-scoped at all.
           APPLYY_APP_USER_PASSWORD: ${{ secrets.APPLYY_APP_USER_PASSWORD }}
+          # The agent identity the robots last-good store's writes need (S16 policy C, 2026-11-24): put_good/mark_failed
+          # refuse a call without it (42501) and the scout falls back to today's refusal. Same secret as apply.yml and
+          # scout-remote.yml; cli/scout.ts sends it as the x-applyy-agent-key header and never prints it.
+          APPLYY_AGENT_KEY: ${{ secrets.APPLYY_AGENT_KEY }}
           # 'true' ONLY for a manual run that explicitly asked for it. The old form,
           # `inputs.force == 'false' && 'false' || 'true'`, resolved to 'true' on
           # every SCHEDULED run (a schedule has no inputs, so the comparison failed)

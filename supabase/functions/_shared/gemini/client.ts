@@ -12,8 +12,9 @@
 //    and per-attempt timeouts) on the next key. Between attempts it sleeps 1s/3s/7s (+0-25%
 //    jitter) when it does not know the per-attempt timeout (a direct caller), and a longer,
 //    BUDGET-CAPPED overload backoff (Retry-After, else ~2-4s/8-16s/24-48s) when it does (every
-//    generateGeminiContent call). With GEMINI_FALLBACK_MODEL set, the primary's first 503
-//    switches the remaining attempts to the fallback model after a brief wait.
+//    generateGeminiContent call). With GEMINI_FALLBACK_MODEL set, a 503 on the primary switches
+//    the next attempt to the fallback after a brief wait, and any transient failure on the
+//    fallback switches back (S30: the fallback is not always the healthier model).
 //    One `maxRetries` budget covers both. Exhaustion reasons: `rate_limited_all_
 //    retries_exhausted` (last failure was a 429) or `upstream_unavailable` (last was transient).
 //    A 200 with no usable text part is `empty_response` (terminal, no retry, key not blamed).
@@ -157,7 +158,7 @@ export interface GeminiFailoverOptions<T> {
   readonly attemptTimeoutMs?: number;
   // Clock seam for the budget arithmetic; tests advance a virtual clock instead of waiting.
   readonly now?: () => number;
-  // Model to switch to after the primary's FIRST 503. One is enough: a controlled probe
+  // Model to switch to after a 503 on the primary (and back after a transient failure on it, S30). One is enough: a controlled probe
   // (2026-10-06, same key, same body) showed the 503 is per MODEL and sustained, with a lighter
   // model answering the identical request. Absent (or equal to the primary) means the loop never
   // switches: today's model behaviour, exactly.
@@ -187,7 +188,7 @@ export interface GeminiFailoverOptions<T> {
   // claim, so a refused claim never announces an attempt that did not happen). Lets an
   // interactive caller say "trying the backup model" instead of a fixed "Thinking...".
   readonly onAttempt?: (info: GeminiAttemptInfo) => void;
-  // Fail fast for a human who is waiting: the first 503 switches to the fallback with no
+  // Fail fast for a human who is waiting: a model switch (503 on the primary, or back) goes with no
   // sleep, and every other gap is short (INTERACTIVE_GAP_MS, INTERACTIVE_TOTAL_MS in all).
   // Absent => the batch schedules above, unchanged.
   readonly interactive?: boolean;
@@ -419,7 +420,7 @@ export async function callGeminiWithFailover<T>(
     options.fallbackModel !== undefined && options.fallbackModel.trim().length > 0 && options.fallbackModel.trim() !== options.model
       ? options.fallbackModel.trim()
       : undefined;
-  // The model the NEXT attempt calls; starts at the primary and changes at most once.
+  // The model the NEXT attempt calls; starts at the primary and alternates with the fallback (see the transient branch).
   let currentModel = options.model;
 
   let attempt = 0;
@@ -596,18 +597,23 @@ export async function callGeminiWithFailover<T>(
       // retries bypass both. Rotation costs one RPC and a bump of the write-only
       // consecutive_failures; a true same-key retry needs a claim that accepts a preferred key.
       options.onKeyRotated?.({ fromKeyIndex: keyIndex, retryAfterSeconds: null, attempt });
-      // Only a 503 ON THE PRIMARY switches: 500/502/504/0 are not "high demand", and a 503 on the
-      // fallback has nowhere further to go. currentModel !== fallbackModel makes it happen once.
-      const switching =
-        fallbackModel !== undefined && execResult.status === 503 && currentModel === options.model;
+      // On the PRIMARY only a 503 switches: 500/502/504/0 are not "high demand". On the FALLBACK any
+      // transient failure switches BACK (S30, 2026-11-24): live, the fallback (3.6-flash) answered 2 of
+      // 35 chat attempts while the primary answered 123 of 179, so staying on it spent every remaining
+      // attempt on the worse model. Alternating gives each model its turn; maxRetries bounds the loop.
+      const onFallback = fallbackModel !== undefined && currentModel === fallbackModel;
+      // Leaving the primary still needs the per-model overload signal; leaving the fallback needs any transient.
+      const switching = fallbackModel !== undefined && (onFallback || execResult.status === 503);
       // Applied before the sleep decision, so the next attempt (and its last_error tag) uses it.
       if (switching) {
+        // The model the next attempt calls: the other one of the pair.
+        const nextModel = onFallback ? options.model : fallbackModel;
         // Logged because the switch changes which model answers, which a reader of the output must know.
-        console.warn(`[gemini] ${options.model} returned 503; falling back to ${fallbackModel} for the remaining attempts`);
-        // Every remaining attempt calls the fallback; the loop never switches back mid-call.
-        currentModel = fallbackModel;
-        // The next attempt is the first on the fallback, which onAttempt reports as "fallback".
-        justSwitched = true;
+        console.warn(`[gemini] ${currentModel} failed with ${execResult.status}; switching to ${nextModel} for the next attempt`);
+        // The next attempt calls the other model; a later transient failure may switch again.
+        currentModel = nextModel;
+        // Only a move ONTO the fallback is reported as "fallback"; going back to the primary is a plain retry.
+        justSwitched = !onFallback;
       }
       // Interactive: a person is waiting, so no overload backoff and no Retry-After wait. A switch
       // goes at once (the fallback is a different model, not the one shedding load); other gaps are

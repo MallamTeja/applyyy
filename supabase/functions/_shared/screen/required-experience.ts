@@ -112,11 +112,11 @@ const SOFT_AFTER = /\b(?:is a plus|a plus|nice[- ]to[- ]have|preferred|is a bonu
 // desirable skills, knowledge and experience" (live audit, 2026-11-04). ANY three words were
 // allowed at first, and the code review caught that "Kubernetes experience preferred", an
 // ordinary bullet, then switched the whole rest of the JD to soft and hid "6+ years" after it.
-const SOFT_HEADING = /^\W*(?:(?:examples|some|other|additional|bonus|nice)\s+(?:of\s+)?)?(?:preferred|bonus|nice[- ]to[- ]haves?|good[- ]to[- ]haves?|desired|desirable|pluses|extra credit)\b/i;
+export const SOFT_HEADING = /^\W*(?:(?:examples|some|other|additional|bonus|nice)\s+(?:of\s+)?)?(?:preferred|bonus|nice[- ]to[- ]haves?|good[- ]to[- ]haves?|desired|desirable|pluses|extra credit)\b/i;
 
 // A sentence that opens a REQUIRED section, ending any preferred section before it. Stripe's
 // "Minimum requirements" right after its "Preferred ..." sentence is the case this exists for.
-const HARD_HEADING = /^\W*(?:minimum|basic|required|requirements|must[- ]haves?|what you(?:'|’)ll need|what we(?:'|’)re looking for|qualifications|you have|about you|who you are)\b/i;
+export const HARD_HEADING = /^\W*(?:minimum|basic|required|requirements|must[- ]haves?|what you(?:'|’)ll need|what we(?:'|’)re looking for|qualifications|you have|about you|who you are)\b/i;
 
 // Entry-level titles: interns, juniors (junior security included), new grads and campus programmes.
 // Two rulings, newest wins:

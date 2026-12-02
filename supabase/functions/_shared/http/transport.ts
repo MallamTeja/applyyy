@@ -39,6 +39,9 @@ import { BotProtectionError, HttpError, NetworkError, RetryAfterTooLongError, Ro
 import { parseRetryAfterMs } from "./retry-after.ts";
 // The "robots.txt did not answer" refusal and its status test, shared with the worker scout (D5).
 import { RobotsUnavailableError, isUnknownRobotsStatus } from "./robots-unavailable.ts";
+// Policy C (S16, 2026-11-24): the isolate's last-good robots store, set by the entry point
+// (jd-refetch, scout-ats); null = policy C off, exactly the pre-S16 behaviour.
+import { getRobotsLastGoodStore } from "../robots/last-good-store.ts";
 // The per-zone request gap (Workday, iCIMS), shared with the worker's rule (drift #2, 2026-11-21).
 import { createRequestPacer, PACED_REQUEST_GAP_MS, type RequestPacer } from "./request-pacer.ts";
 // The robots.txt gate, by RELATIVE path exactly as scout-web/index.ts already imports it
@@ -366,11 +369,17 @@ export async function httpFetch(
     const origin = new URL(url).origin;
     // This cache's per-origin robots.txt statuses (see ROBOTS_STATUS_BY_CACHE).
     const statuses = robotsStatusesFor(cache);
+    // Read per call, not at import, so an entry point that sets the store after this module
+    // loaded still takes effect.
+    const lastGood = getRobotsLastGoodStore();
     const verdict = await checkRobots(url, productToken, {
       // The caller's cache, or the isolate's.
       cache,
       // The caller's reading of a 401, or the strict one.
       policy: options.robots?.policy ?? "strict",
+      // The store only when one is set: a spread, because exactOptionalPropertyTypes rejects
+      // an explicit undefined, and an absent store keeps the gate byte-identical to pre-S16.
+      ...(lastGood === null ? {} : { lastGood }),
       // The robots.txt GET, unchanged except that its HTTP status is recorded from the real
       // response. master-robots folds a 429 and a timeout into one 'indeterminate' source with
       // only a prose reason, and §6 says never ask a message what happened.
@@ -400,6 +409,14 @@ export async function httpFetch(
     if (verdict.kind === "wait") {
       // No status needed: a 'wait' is a 429 by construction.
       throw new RobotsUnavailableError(url, "wait", verdict.reason, null, null);
+    }
+    // Policy C backoff: a failed robots read under 24 h old and no kept copy, so NO robots GET
+    // was made. The policy is unknown, not "no": the skip type, never a counted failure. Without
+    // this it falls to the plain refusal below, which scout-ats counts with failureMark (the
+    // 11-18 consecutive_failures bug). No GET means no HTTP status: null.
+    if (verdict.kind === "refuse" && verdict.source === "deferred") {
+      // Still refused: robots is never "allowed" on an unknown answer.
+      throw new RobotsUnavailableError(url, "refuse", verdict.reason, verdict.source, null);
     }
     // The status behind an 'indeterminate' refusal, when the robots.txt GET returned one. A
     // cache hit made no fetch, so the status of the fetch that filled the cache is still here.

@@ -165,6 +165,27 @@ export async function fetchRobotsSource(
     return { kind: 'not-robots-txt', reason: shape.reason };
   }
 
-  // Only now, with the shape established, does parsing happen.
-  return { kind: 'policy', ruleset: parseRobotsTxt(body) };
+  // Only now, with the shape established, does parsing happen. The raw body rides
+  // along so the gate can persist it as the last good copy (policy C, last-good.ts).
+  return { kind: 'policy', ruleset: parseRobotsTxt(body), body };
+}
+
+/**
+ * Re-classify a body read back from the last-good store.
+ *
+ * The SAME shape check and parser as a live 200, so a stored body is never trusted
+ * more than a fresh one: a planted or corrupted HTML body becomes `not-robots-txt`,
+ * never a ruleset. No content-type is passed because none was stored; shape.ts treats
+ * an absent header as "judge the body", and the body layers still catch markup.
+ */
+export function sourceFromStoredBody(body: string): RobotsSource {
+  // The soft-200 gate, reused rather than restated.
+  const shape = classifyRobotsBody(body, null);
+  // A stored body that is not a robots.txt is no policy at all.
+  if (shape.kind === 'not-robots-txt') {
+    // Same arm a live soft-200 takes, so the caller can tell it apart from a policy.
+    return { kind: 'not-robots-txt', reason: `stored robots.txt copy is not a robots.txt (${shape.reason})` };
+  }
+  // A real policy, parsed exactly as a live one.
+  return { kind: 'policy', ruleset: parseRobotsTxt(body), body };
 }

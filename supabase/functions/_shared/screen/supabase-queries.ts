@@ -288,8 +288,10 @@ export function supabaseScreenQueries(client: { from(table: string): unknown }, 
     // remote_location_policy needs migration 20261104193000 FIRST, for the same reason: deploy
     // this only after `db push` lists that migration as applied.
     // spoken_languages needs migration 20261123210000 FIRST (2026-11-23), or this select fails with 42703.
+    // graduation_year needs migration 20261123220000 FIRST (2026-11-23), for the same reason.
+    // min_salary, max_salary, salary_currency (S20, 2026-11-24) exist since the first schema: no migration gates them.
     searchPreferences(): Promise<ScreenQueryResult<SearchPreferencesRow>> {
-      return Promise.resolve(db.from("search_preferences").select("titles, keywords, excluded_keywords, work_authorized_countries, remote_location_policy, spoken_languages")).then(
+      return Promise.resolve(db.from("search_preferences").select("titles, keywords, excluded_keywords, work_authorized_countries, remote_location_policy, spoken_languages, graduation_year, min_salary, max_salary, salary_currency")).then(
         (response) => toResult(response, (rows) => rows as SearchPreferencesRow[]),
       );
     },

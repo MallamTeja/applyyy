@@ -355,7 +355,9 @@ Deno.serve(withErrorBoundary("applyy-matcher", async (req: Request): Promise<Res
     // application would still arrive. disappeared_at is also what the usable-job gate's verdict
     // (planTailorBatch) reads; without the column every row is a reported defect, never scored.
     // BOARD_HINT_SELECT adds three Ashby JSON paths for the work-auth gate (pending R, 2026-11-20), never the whole payload.
-    .select(`id, job_id, jobs!inner (title, company_name, description_raw, location_raw, min_experience_years, employment_type, discovered_via, disappeared_at, ${BOARD_HINT_SELECT})`)
+    // salary_min/max/currency (S20, 2026-11-24): the pre-gate's salary floor reads them; unselected, every row would
+    // "state no salary" and keep, the gate silently off (_shared/screen/salary-select.test.ts pins this select).
+    .select(`id, job_id, jobs!inner (title, company_name, description_raw, location_raw, min_experience_years, salary_min, salary_max, salary_currency, employment_type, discovered_via, disappeared_at, ${BOARD_HINT_SELECT})`)
     // SKIPPED, NOT FAILED: a posting scout-ats saw drop off its board. planReappearances clears
     // disappeared_at on a repost and the row rejoins this queue untouched; failing it would make
     // that impossible. Filtered here, not per row, so 21 dead rows (2026-11-01) cannot fill the
@@ -527,6 +529,13 @@ Deno.serve(withErrorBoundary("applyy-matcher", async (req: Request): Promise<Res
         location_raw?: string | null;
         // Numeric arrives as a string from PostgREST; null on every live row today.
         min_experience_years?: number | string | null;
+        // The salary floor's three columns (S20); `unknown` because PostgREST sends numeric as a string, and
+        // salary-screen.ts checks the shape itself.
+        salary_min?: unknown;
+        // The top of the posted range (the floor ignores it; passed whole so the screen sees what the row says).
+        salary_max?: unknown;
+        // The posting's currency; a mismatch with the band keeps the row.
+        salary_currency?: unknown;
         // The Ashby hint aliases from BOARD_HINT_SELECT.
       } & BoardHintColumns | null;
       // Missing data stays missing.
@@ -543,6 +552,8 @@ Deno.serve(withErrorBoundary("applyy-matcher", async (req: Request): Promise<Res
         minExperienceYears: job.min_experience_years ?? null,
         // Ashby's structured locations from the three selected JSON paths (pending R, 2026-11-20).
         board: boardHintsFromSelect(job),
+        // The salary band's inputs as the row carries them (S20); absent columns read as "no salary stated" = keep.
+        salary: { salary_min: job.salary_min, salary_max: job.salary_max, salary_currency: job.salary_currency },
       };
     },
     // Counted by kind, so each lands in the same place a scorer outcome of that kind would.

@@ -36,6 +36,9 @@ import { BOARD_HINT_SELECT, boardHintsFromSelect } from "../_shared/screen/work-
 import { PASSED_FILTERS_STEPS, runRowPipeline, type RowPipelineDeps } from "../_shared/pipeline/row-pipeline.ts";
 // The decisions.
 import { pickCandidate, readJobDescription, refetchOne, type Candidate } from "./handler.ts";
+// Policy C (S16, 2026-11-24): the Supabase-backed last-good robots store and the isolate seam
+// transport.ts reads, so the JD read obeys a kept robots.txt instead of dying on a robots 429.
+import { makeLastGoodStore, setRobotsLastGoodStore } from "../_shared/robots/last-good-store.ts";
 // Supabase's background-task hook. Deno's own types do not declare it.
 declare const EdgeRuntime: { waitUntil(promise: Promise<unknown>): void };
 
@@ -126,6 +129,8 @@ function toCandidate(row: ScanRow, description: string | null, boardToken: strin
       locationRaw: typeof job.location_raw === "string" ? job.location_raw : null,
       board: boardHintsFromSelect(job),
       minExperienceYears: typeof job.min_experience_years === "number" || typeof job.min_experience_years === "string" ? job.min_experience_years : null,
+      // The salary floor/ceiling inputs as the row carries them (S20); salary-screen.ts checks each value's shape.
+      salary: { salary_min: job.salary_min, salary_max: job.salary_max, salary_currency: job.salary_currency },
     },
     atsProvider: job.ats_provider,
     atsJobId: typeof job.ats_job_id === "string" ? job.ats_job_id : null,
@@ -161,6 +166,9 @@ Deno.serve(withErrorBoundary("jd-refetch", async (req) => {
   if (!client.ok) return json(503, { status: "error", message: "sign-in unavailable" });
   // The signed-in client.
   const db = client.db;
+  // Policy C: this isolate's robots reads keep and obey the last good robots.txt (transport.ts
+  // reads the store per call). This client carries the agent key, so the store's writes pass.
+  setRobotsLastGoodStore(makeLastGoodStore(db));
   // Today's gate config; a failed read stops the call (read as "no config" it would pass everything).
   const prefs = await loadPreGatePreferences(db as unknown as ConfigReader);
   // Stop.
@@ -168,7 +176,9 @@ Deno.serve(withErrorBoundary("jd-refetch", async (req) => {
   // The scan: oldest passed_filters rows, preview only.
   const scan = await db
     .from("applications")
-    .select(`id, jobs!inner(id, title, description_preview, location_raw, min_experience_years, discovered_via, ats_job_id, apply_url, company_slug, ${BOARD_HINT_SELECT})`)
+    // salary_min/max/currency (S20, 2026-11-24): the re-gate's salary band reads them; unselected they read as "no
+    // salary" and the band never fires (_shared/screen/salary-select.test.ts pins this select).
+    .select(`id, jobs!inner(id, title, description_preview, location_raw, min_experience_years, discovered_via, ats_job_id, apply_url, company_slug, salary_min, salary_max, salary_currency, ${BOARD_HINT_SELECT})`)
     .eq("status", "passed_filters")
     .order("updated_at", { ascending: true })
     .limit(SCAN_LIMIT);

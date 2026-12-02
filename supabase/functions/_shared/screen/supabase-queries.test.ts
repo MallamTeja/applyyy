@@ -199,3 +199,42 @@ test("2026-11-18: a never-approved failed row carries no ATS id into the history
   // Only the approved one.
   assert.deepEqual(ids, ["8698330002"]);
 });
+
+// --- search_preferences columns ------------------------------------------------------
+
+// 2026-11-24 (grad-year gate, migration 20261123220000): a column missing from this select is not an error,
+// supabase-js just omits it, the context maps undefined to null, and the gate stays OPEN while looking wired.
+// So the columns each pre-gate reads are pinned here, by name, against the exact string the adapter sends.
+test("2026-11-24: searchPreferences selects every pre-gate column, graduation_year and spoken_languages included", async () => {
+  // Captures the column list per table, because the shared double above ignores it.
+  const seen: Record<string, string> = {};
+  // A minimal client: records the select and answers one row, which is all this read needs.
+  const recording = {
+    // Records which table was read so the assertion can name it.
+    from(table: string) {
+      // The builder: select is awaitable directly, like the unfiltered real one.
+      return {
+        // Stores the columns, then resolves the canned row.
+        select: (columns: string) => {
+          // Kept per table so a second read never overwrites this one.
+          seen[table] = columns;
+          // One row, no error: the shape supabase-js resolves on success.
+          return Promise.resolve({ data: [{ graduation_year: 2027 }], error: null, count: null });
+        },
+      };
+    },
+  };
+  // The adapter under test, driven by the recording client.
+  const queries = supabaseScreenQueries(recording, NOW);
+  // The read whose select string is pinned.
+  const result = await queries.searchPreferences();
+  // The row comes through, so the double behaves like the real success path.
+  assert.equal(result.error, null);
+  // Split on commas so column ORDER is free but each name must be present exactly.
+  const columns = (seen.search_preferences ?? "").split(",").map((column) => column.trim());
+  // Every column a pre-gate reads; each one silently opens its gate when absent.
+  for (const column of ["titles", "keywords", "excluded_keywords", "work_authorized_countries", "remote_location_policy", "spoken_languages", "graduation_year", "min_salary", "max_salary", "salary_currency"]) {
+    // Named per column, so a red run says which gate lost its input.
+    assert.ok(columns.includes(column), `search_preferences select is missing ${column}: ${seen.search_preferences}`);
+  }
+});

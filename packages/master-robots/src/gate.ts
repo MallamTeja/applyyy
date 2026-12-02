@@ -19,7 +19,18 @@
 // FALLS IN. Applying that principle is also why 404 does NOT fail closed — a gate
 // that refuses the majority of the web is not stricter, it is broken, and safety
 // that halts the system is a different product rather than a safer one.
-import { fetchRobotsSource, DEFAULT_TIMEOUT_MS, type RobotsFetcher } from './fetch.ts';
+import { fetchRobotsSource, sourceFromStoredBody, DEFAULT_TIMEOUT_MS, type RobotsFetcher } from './fetch.ts';
+// Policy C's constants and seam; the flow that uses them is checkWithLastGood below.
+import {
+  bodyBytes,
+  FAILED_ATTEMPT_BACKOFF_MS,
+  isUsableStamp,
+  LAST_GOOD_FRESH_MS,
+  LAST_GOOD_MAX_AGE_MS,
+  LAST_GOOD_MAX_BODY_BYTES,
+  type LastGoodRecord,
+  type LastGoodStore,
+} from './last-good.ts';
 import { isPathAllowed, selectGroup } from './match.ts';
 import type { RobotsSource, RobotsVerdict } from './types.ts';
 
@@ -79,6 +90,10 @@ export interface RobotsOptions {
   readonly failureTtlMs?: number;
   // The longest 429 wait worth honouring before refusing instead.
   readonly maxWaitMs?: number;
+  // POLICY C (last-good.ts): a persistent per-host store of the last good robots.txt.
+  // Absent = the gate behaves exactly as it did before policy C. Optional so the
+  // applier and every test keep their behaviour unless a caller opts in.
+  readonly lastGood?: LastGoodStore;
 }
 
 /**
@@ -235,6 +250,12 @@ export function verdictFor(
         waitMs: source.retryAfterMs,
       };
 
+    // Policy C's backoff: no read was attempted, so nothing is known. Refused like an
+    // unknown, under its own source so a caller can skip-and-retry instead of counting
+    // a failure (see the arm's comment in types.ts).
+    case 'deferred':
+      return { kind: 'refuse', reason: source.reason, source: 'deferred' };
+
     default: {
       // EXHAUSTIVENESS CHECK, AND IT IS THE ACTUAL CONTROL. Adding an arm to
       // RobotsSource without deciding its verdict fails to compile here, because
@@ -290,21 +311,188 @@ export async function checkRobots(
     return verdictFor(cached.source, productToken, path, options.policy);
   }
 
-  // The one network call, behind the injected seam.
-  const source = await fetchRobotsSource(
-    robotsUrl,
-    options.fetcher ?? defaultFetcher,
-    options.timeoutMs ?? DEFAULT_TIMEOUT_MS,
-    productToken,
-    now,
-    options.maxWaitMs ?? DEFAULT_MAX_WAIT_MS,
-  );
+  // The one network call, behind the injected seam. A closure so policy C can decide
+  // WHETHER to make it without restating its arguments.
+  const fetchLive = (): Promise<RobotsSource> =>
+    fetchRobotsSource(
+      robotsUrl,
+      options.fetcher ?? defaultFetcher,
+      options.timeoutMs ?? DEFAULT_TIMEOUT_MS,
+      productToken,
+      now,
+      options.maxWaitMs ?? DEFAULT_MAX_WAIT_MS,
+    );
 
   // A good policy is trusted for longer than a failure, so a transient outage does
   // not stick to a host for the full success window.
-  const ttl = source.kind === 'policy' || source.kind === 'definitively-absent' ? successTtlMs : failureTtlMs;
-  cache?.set(robotsUrl, { source, expiresAtMs: now() + ttl });
+  const ttlFor = (source: RobotsSource): number =>
+    source.kind === 'policy' || source.kind === 'definitively-absent' ? successTtlMs : failureTtlMs;
+
+  // No store: exactly the pre-policy-C path, so every caller that does not opt in is
+  // byte-for-byte unchanged.
+  const resolution: Resolution =
+    options.lastGood === undefined
+      ? { source: await fetchLive(), ttlMs: null, copyFetchedAtMs: null }
+      : await resolveWithLastGood(options.lastGood, robotsUrl, now, fetchLive, successTtlMs, failureTtlMs);
+
+  // The caller's TTL when policy C chose one (a stored copy must not outlive its 7
+  // days), otherwise the usual split.
+  const ttl = resolution.ttlMs ?? ttlFor(resolution.source);
+  cache?.set(robotsUrl, { source: resolution.source, expiresAtMs: now() + ttl });
 
   // Same policy pass-through as the cached branch; undefined falls to verdictFor's 'strict'.
-  return verdictFor(source, productToken, path, options.policy);
+  const verdict = verdictFor(resolution.source, productToken, path, options.policy);
+  // A verdict from a stored copy says so, so a log line can tell it from a live read.
+  return resolution.copyFetchedAtMs === null ? verdict : withCopyNote(verdict, resolution.copyFetchedAtMs);
+}
+
+// What policy C decided to act on. `ttlMs` null = use the usual success/failure split;
+// `copyFetchedAtMs` non-null = the source came from the stored copy read at that time.
+interface Resolution {
+  readonly source: RobotsSource;
+  readonly ttlMs: number | null;
+  readonly copyFetchedAtMs: number | null;
+}
+
+// A stored copy that passed every check, with the age it was judged at.
+interface UsableCopy {
+  readonly source: RobotsSource;
+  readonly fetchedAtMs: number;
+  readonly ageMs: number;
+}
+
+// Append the stored copy's provenance to a verdict's human reason. Only `reason`
+// changes; kind, source and delay are what the decision table produced.
+function withCopyNote(verdict: RobotsVerdict, fetchedAtMs: number): RobotsVerdict {
+  // ISO time, so a reviewer can see how old the obeyed copy was without a DB query.
+  return { ...verdict, reason: `${verdict.reason} (from the last good robots.txt read ${new Date(fetchedAtMs).toISOString()})` };
+}
+
+// Turn whatever the store returned into a copy we may obey, or null. EVERY CHECK HERE
+// REFUSES ON DOUBT (CLAUDE.md §6): a store row is data from outside this package, and
+// a malformed one must read as "no copy", never as a permissive policy.
+function usableCopy(record: LastGoodRecord | null, nowMs: number): UsableCopy | null {
+  // The good half, defensively read: a buggy store could hand back anything.
+  const good = record !== null && typeof record === 'object' ? record.good : null;
+  // Nothing stored, or a non-object where the copy should be.
+  if (good === null || typeof good !== 'object') return null;
+  // A body that is not a string cannot be shape-checked, so it is not a copy.
+  if (typeof good.body !== 'string') return null;
+  // A NaN, Infinity or far-future time cannot be aged honestly.
+  if (!isUsableStamp(good.fetchedAtMs, nowMs)) return null;
+  // Over the persistence cap: the DB would never have stored it, so it is not ours.
+  if (bodyBytes(good.body) > LAST_GOOD_MAX_BODY_BYTES) return null;
+  // The same shape check and parser as a live 200.
+  const source = sourceFromStoredBody(good.body);
+  // A stored HTML page (planted or corrupted) is no policy.
+  if (source.kind !== 'policy') return null;
+  // A copy stamped up to the skew allowance ahead of us counts as age 0, not negative.
+  const ageMs = Math.max(0, nowMs - good.fetchedAtMs);
+  // At or past 7 days the copy is expired (strictly under is kept).
+  if (ageMs >= LAST_GOOD_MAX_AGE_MS) return null;
+  // Safe to obey.
+  return { source, fetchedAtMs: good.fetchedAtMs, ageMs };
+}
+
+// The resolution that obeys a stored copy. Its in-memory TTL is capped so the cached
+// copy never outlives the 7-day keep.
+function fromCopy(copy: UsableCopy, ttlMs: number): Resolution {
+  // Whichever comes first: the usual TTL, or the moment the copy expires.
+  return { source: copy.source, ttlMs: Math.min(ttlMs, LAST_GOOD_MAX_AGE_MS - copy.ageMs), copyFetchedAtMs: copy.fetchedAtMs };
+}
+
+// The resolution for a source produced the pre-policy-C way.
+function asToday(source: RobotsSource): Resolution {
+  // Usual TTL split, no provenance note.
+  return { source, ttlMs: null, copyFetchedAtMs: null };
+}
+
+// POLICY C, step by step (Teja's ruling in last-good.ts). Never throws: every store
+// error lands on asToday(), which is the fail-closed behaviour the gate had before.
+async function resolveWithLastGood(
+  // The persistent store.
+  store: LastGoodStore,
+  // The key: one robots.txt per origin.
+  robotsUrl: string,
+  // The injected clock.
+  now: () => number,
+  // The live read, made at most once per call.
+  fetchLive: () => Promise<RobotsSource>,
+  // The usual TTLs, for the in-memory entry of whatever is decided.
+  successTtlMs: number,
+  failureTtlMs: number,
+): Promise<Resolution> {
+  // Read the store. A throwing store is no store: today's path, one live read.
+  let record: LastGoodRecord | null;
+  try {
+    // The stored record for this origin.
+    record = await store.get(robotsUrl);
+  } catch {
+    // Store down, grant revoked, malformed RPC: behave exactly as with no store.
+    return asToday(await fetchLive());
+  }
+  // One clock reading for every age below, so two checks cannot straddle a boundary.
+  const nowMs = now();
+  // The copy we may obey, or null.
+  const copy = usableCopy(record, nowMs);
+
+  // (b) Fresh copy: no network at all. This is what turns one good read into a day of
+  // board reads with zero robots traffic.
+  if (copy !== null && copy.ageMs < LAST_GOOD_FRESH_MS) return fromCopy(copy, successTtlMs);
+
+  // The last failed attempt, if its stamp is usable. Garbage cannot buy a backoff.
+  const failedAt = record !== null && typeof record === 'object' ? record.lastFailedAttemptAtMs : null;
+  // Narrowed to a usable number or null once, so the branch below reads a plain number.
+  const failedAtMs = isUsableStamp(failedAt, nowMs) ? failedAt : null;
+
+  // (c) Backing off: inside the 24 h after a failed read ("one slow retry per day"),
+  // no network. Obey a copy under 7 days, else defer as an unknown.
+  if (failedAtMs !== null && nowMs - failedAtMs < FAILED_ATTEMPT_BACKOFF_MS) {
+    // A stale-but-kept copy answers.
+    if (copy !== null) return fromCopy(copy, failureTtlMs);
+    // No copy: a `deferred` refusal, NOT `indeterminate`. No GET was made, so a caller
+    // that classifies skips by the robots.txt status would otherwise count this as a
+    // failed poll. Cached for the failure TTL (asToday's split) like any unknown.
+    return asToday({
+      kind: 'deferred',
+      reason: `robots.txt read deferred: the last attempt failed at ${new Date(failedAtMs).toISOString()}; policy C retries once per 24h`,
+      lastFailedAtMs: failedAtMs,
+    });
+  }
+
+  // (d) The live read, at most once per call.
+  const live = await fetchLive();
+
+  // A good read: persist the raw body, then act on the live answer.
+  if (live.kind === 'policy') {
+    // Over the RFC 9309 500 KiB parse limit: used live, never persisted.
+    if (bodyBytes(live.body) <= LAST_GOOD_MAX_BODY_BYTES) {
+      try {
+        // Stamped with the gate's clock; the DB adapter uses the server's instead.
+        await store.putGood(robotsUrl, live.body, now());
+      } catch {
+        // A failed write loses only the persistence; the live answer is still today's.
+      }
+    }
+    // The live policy governs, exactly as before policy C.
+    return asToday(live);
+  }
+
+  // No answer from the host (a 429 with no or long Retry-After, a 5xx, a timeout, or
+  // a short Retry-After we would otherwise wait on): record it, then fall back.
+  if (live.kind === 'indeterminate' || live.kind === 'rate-limited') {
+    try {
+      // Starts the 24 h backoff.
+      await store.markFailedAttempt(robotsUrl, now());
+    } catch {
+      // A store that cannot write is not trusted to answer: today's verdict.
+      return asToday(live);
+    }
+    // A copy under 7 days answers in place of the unknown.
+    if (copy !== null) return fromCopy(copy, failureTtlMs);
+  }
+
+  // 404/410, 401/403 and soft-200 are the HOST SPEAKING: never replaced by an old copy.
+  // An indeterminate with no copy also lands here, as today's refusal.
+  return asToday(live);
 }

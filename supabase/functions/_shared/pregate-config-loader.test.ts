@@ -61,7 +61,7 @@ describe("loadPreGatePreferences", () => {
     // The live rows' shapes, column names as stored (SELECTed 2026-11-05).
     const { db, calls } = fakeDb({
       // search_preferences.
-      prefs: { data: { titles: ["Software Engineer"], keywords: ["React"], excluded_keywords: ["Senior"], work_authorized_countries: ["India", "Nepal", "Bhutan"], remote_location_policy: "unlocked_or_authorized", spoken_languages: ["English"] }, error: null },
+      prefs: { data: { titles: ["Software Engineer"], keywords: ["React"], excluded_keywords: ["Senior"], work_authorized_countries: ["India", "Nepal", "Bhutan"], remote_location_policy: "unlocked_or_authorized", spoken_languages: ["English"], graduation_year: 2027, min_salary: "10000.00", max_salary: "100000.00", salary_currency: "INR" }, error: null },
       // filter_rules experience_ceiling.
       ceiling: { data: { config: { max_years: 1 } }, error: null },
     });
@@ -73,12 +73,17 @@ describe("loadPreGatePreferences", () => {
     assert.deepEqual(result.kind === "ok" && [result.preferences.workAuthorizedCountries, result.preferences.remoteLocationPolicy, result.preferences.experienceMaxYears], [["India", "Nepal", "Bhutan"], "unlocked_or_authorized", 1]);
     // The language list arrives too (2026-11-23), through the same list shape check.
     assert.deepEqual(result.kind === "ok" && result.preferences.spokenLanguages, ["English"]);
-    // The reads, in order: the six gate columns, then only the ENABLED experience_ceiling rule.
+    // The graduation year arrives (2026-11-23), through the grad-year gate's shape check.
+    assert.equal(result.kind === "ok" && result.preferences.graduationYear, 2027);
+    // The salary band arrives as read (S20, 2026-11-24; live min_salary is the string "10000.00").
+    assert.deepEqual(result.kind === "ok" && result.preferences.salaryBand, { min_salary: "10000.00", max_salary: "100000.00", salary_currency: "INR" });
+    // The reads, in order: the seven gate columns, then only the ENABLED experience_ceiling rule.
     assert.deepEqual(calls, [
       // Preferences table.
       "from:search_preferences",
-      // The six columns the gates read (spoken_languages since 2026-11-23, migration 20261123210000).
-      "select:titles, keywords, excluded_keywords, work_authorized_countries, remote_location_policy, spoken_languages",
+      // The ten columns the gates read (spoken_languages and graduation_year since 2026-11-23, migrations
+      // 20261123210000 and 20261123220000; the salary band since S20, 2026-11-24).
+      "select:titles, keywords, excluded_keywords, work_authorized_countries, remote_location_policy, spoken_languages, graduation_year, min_salary, max_salary, salary_currency",
       // Rules table.
       "from:filter_rules",
       // Only the config.
@@ -99,6 +104,10 @@ describe("loadPreGatePreferences", () => {
     assert.deepEqual(result.kind === "ok" && [result.preferences.workAuthorizedCountries, result.preferences.remoteLocationPolicy, result.preferences.experienceMaxYears], [null, "any", null]);
     // And the language list unset: null opens the language gate, never "speaks nothing" (2026-11-23).
     assert.equal(result.kind === "ok" && result.preferences.spokenLanguages, null);
+    // And the graduation year unknown: null opens the grad-year gate (2026-11-23).
+    assert.equal(result.kind === "ok" && result.preferences.graduationYear, null);
+    // And no salary band: null opens the salary screen (S20).
+    assert.equal(result.kind === "ok" && result.preferences.salaryBand, null);
   });
 
   test("a failed preferences read is an error, never an empty (pass-everything) config", async () => {

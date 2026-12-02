@@ -308,3 +308,53 @@ test("language 11-23: an awaiting row requiring German drops as language_require
   // List never set: open.
   assert.equal(regateVerdict(german("l4", "awaiting_approval"), { ...LIVE, spokenLanguages: null }, NO_HISTORY, NO_TWINS).kind, "keep");
 });
+
+// 2026-11-23 (Teja 21:45, S18): the queue sweep reads the grad-year gate like language and seniority.
+test("grad-year 11-23: an awaiting 2025/2026-only row drops as grad_year_mismatch; approved is flagged; pasted and unknown year keep", () => {
+  // The seeded year, the language list open so only the grad-year gate can act.
+  const prefs: PreGatePreferences = { ...LIVE, spokenLanguages: null, graduationYear: 2027 };
+  // An Indian row (work-auth passes) restricted to 2025/2026 graduates.
+  const quora = (id: string, status: string): QueueRow => { const base = row(id, status, "Bengaluru, India"); return { ...base, jobs: { ...base.jobs!, description_raw: "Build React apps. A 2025 or 2026 graduate with a CS degree." } }; };
+  // Waiting for Teja: dropped under the gate's code.
+  const waiting = regateVerdict(quora("y1", "awaiting_approval"), prefs, NO_HISTORY, NO_TWINS);
+  // The kind and code, with the quoted restriction in the reason so a wrong drop is diagnosable.
+  assert.deepEqual(waiting.kind === "drop" && [waiting.code, /2025 or 2026 graduate/.test(waiting.reason)], ["grad_year_mismatch", true]);
+  // Approved by him: reported, never moved.
+  assert.equal(regateVerdict(quora("y2", "approved"), prefs, NO_HISTORY, NO_TWINS).kind, "flag_approved");
+  // Pasted by him: no automatic gate.
+  const pasted = quora("y3", "awaiting_approval");
+  // The manual marker, as job-link-intake writes it.
+  assert.equal(regateVerdict({ ...pasted, jobs: { ...pasted.jobs!, discovered_via: ["manual"] } }, prefs, NO_HISTORY, NO_TWINS).kind, "keep");
+  // Year unknown: open.
+  assert.equal(regateVerdict(quora("y4", "awaiting_approval"), { ...prefs, graduationYear: null }, NO_HISTORY, NO_TWINS).kind, "keep");
+});
+
+// 2026-11-24 (S25, S20): the queue sweep reads the degree gate and the salary floor like grad-year.
+test("degree + salary 11-24: awaiting rows drop as degree_mismatch / salary_below_min; approved is flagged; pasted keeps", () => {
+  // Every newer gate open except the band.
+  const prefs: PreGatePreferences = { ...LIVE, spokenLanguages: null, graduationYear: null, salaryBand: { min_salary: "500000.00", max_salary: "5000000.00", salary_currency: "INR" } };
+  // An Indian row listing an advanced degree under a requirements heading.
+  const phd = (id: string, status: string): QueueRow => { const base = row(id, status, "Bengaluru, India"); return { ...base, jobs: { ...base.jobs!, description_raw: "Build React apps.\nRequirements\nPhD in Machine Learning" } }; };
+  // Waiting: dropped under the gate's code.
+  const waiting = regateVerdict(phd("d1", "awaiting_approval"), prefs, NO_HISTORY, NO_TWINS);
+  // Kind and code.
+  assert.deepEqual(waiting.kind === "drop" && waiting.code, "degree_mismatch");
+  // Approved: reported, never moved.
+  assert.equal(regateVerdict(phd("d2", "approved"), prefs, NO_HISTORY, NO_TWINS).kind, "flag_approved");
+  // Pasted by him: no automatic gate.
+  const pasted = phd("d3", "awaiting_approval");
+  // The manual marker.
+  assert.equal(regateVerdict({ ...pasted, jobs: { ...pasted.jobs!, discovered_via: ["manual"] } }, prefs, NO_HISTORY, NO_TWINS).kind, "keep");
+  // An Indian row whose embed carries INR 60,000 a year (auditor/index.ts selects the salary columns).
+  const low = (() => { const base = row("s1", "awaiting_approval", "Bengaluru, India"); return { ...base, jobs: { ...base.jobs!, salary_min: "60000", salary_max: "60000", salary_currency: "INR" } }; })();
+  // Dropped under the screen's code.
+  const lowVerdict = regateVerdict(low, prefs, NO_HISTORY, NO_TWINS);
+  // Kind and code.
+  assert.deepEqual(lowVerdict.kind === "drop" && lowVerdict.code, "salary_below_min");
+  // Over 50 LPA: the sweep drops under the screen's OWN code (it used to hard-code salary_below_min).
+  const high = (() => { const base = row("s2", "awaiting_approval", "Bengaluru, India"); return { ...base, jobs: { ...base.jobs!, salary_min: "6000000", salary_max: null, salary_currency: "INR" } }; })();
+  // The verdict.
+  const highVerdict = regateVerdict(high, prefs, NO_HISTORY, NO_TWINS);
+  // Kind and code.
+  assert.deepEqual(highVerdict.kind === "drop" && highVerdict.code, "salary_above_max");
+});

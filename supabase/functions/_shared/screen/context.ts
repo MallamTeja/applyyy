@@ -30,6 +30,9 @@ import type { FilterRuleRow } from "../contracts/shared-types.ts";
 import type { ScreenPreferences } from "./screen-batch.ts";
 // The remote policy's closed union and its literals, owned by the gate that reads them.
 import { REMOTE_LOCATION_POLICIES, type RemoteLocationPolicy } from "./work-auth-gate.ts";
+// The grad-year gate's shape check for the graduation_year column (2026-11-23), so this loader and the pre-gate
+// loader read it alike.
+import { graduationYear } from "./grad-year-gate.ts";
 
 // One query's outcome, in the shape postgrest already returns.
 //
@@ -74,8 +77,9 @@ export interface ApplicationHistoryRow {
 
 // The four reads the Screener needs.
 //
-// A NARROW PORT RATHER THAN A `SupabaseClient`, matching the seam `_shared/agent/port.ts`
-// already establishes for every other agent: a client cannot be built under
+// A NARROW PORT RATHER THAN A `SupabaseClient`. The agent runtime's `_shared/agent/port.ts`
+// set this seam first; S44a deleted it (2026-11-24), so this file now owns the pattern on
+// its own. The reason still holds: a client cannot be built under
 // `node --test`, so a module that reaches for one directly is a module whose failure
 // handling is untestable — and the failure handling is the entire point here.
 //
@@ -114,6 +118,16 @@ export interface SearchPreferencesRow {
   // The languages the user can work in (migration 20261123210000, 2026-11-23). Optional in the TYPE for the same
   // reason: a row read before the migration has no key; absent and null both mean "never set", gate open.
   readonly spoken_languages?: readonly string[] | null;
+  // The year the user graduates (migration 20261123220000, 2026-11-23). Optional in the TYPE for the same reason:
+  // a row read before the migration has no key; absent and null both mean "unknown", gate open.
+  readonly graduation_year?: number | null;
+  // The salary band (S20, 2026-11-24): columns since the first schema, so no migration gates the select. Typed
+  // `unknown` because PostgREST sends numeric as a string (live min_salary "10000.00"); salary-screen.ts checks shape.
+  readonly min_salary?: unknown;
+  // The band's ceiling: carried for completeness; the ruling keeps above-max, so nothing drops on it.
+  readonly max_salary?: unknown;
+  // The band's currency (default 'INR'); a blank one opens the screen.
+  readonly salary_currency?: unknown;
 }
 
 // What a successful load hands the caller: the rules and the context, together, because
@@ -127,7 +141,8 @@ export interface LoadedScreenContext {
   readonly preferences: ScreenPreferences;
 }
 
-// Success or an explained failure. Mirrors `PortResult` in `_shared/agent/port.ts` — a
+// Success or an explained failure. Same shape as the former `PortResult` (in
+// `_shared/agent/port.ts`, deleted by S44a on 2026-11-24; nothing replaces it) — a
 // union rather than a thrown error, because "the query failed" is a normal operational
 // state with a specific correct response, not an exception.
 export type LoadResult =
@@ -260,6 +275,10 @@ export async function loadScreenContext(queries: ScreenQueries, now: Date): Prom
         // The same non-blank-string-list shape check as the country list (countryList is generic despite its
         // name): anything else collapses to null = never set, which opens the language gate.
         spokenLanguages: countryList(preferencesRow?.spoken_languages),
+        // Only a whole year 1950-2100 is an answer; anything else is null = unknown, which opens the grad-year gate.
+        graduationYear: graduationYear(preferencesRow?.graduation_year),
+        // The three band columns as read; no row is null = screen open. salary-screen.ts validates the shapes.
+        salaryBand: preferencesRow === undefined ? null : { min_salary: preferencesRow.min_salary, max_salary: preferencesRow.max_salary, salary_currency: preferencesRow.salary_currency },
       },
       // Passed through untouched, `sort_order` included — the cascade sorts on it, so
       // re-deriving or reordering here would silently reshape the whole cascade.

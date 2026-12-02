@@ -31,6 +31,12 @@ import { screenTechRole, type TechGateDropCode } from "../_shared/screen/tech-ga
 import { screenWorkAuth, type BoardLocationHints, type WorkAuthDropCode } from "../_shared/screen/work-auth-gate.ts";
 // Stage 0c, the required-language gate (2026-11-23): a JD fetched after screening (jd-refetch) meets it only here.
 import { screenLanguage, type LanguageDropCode } from "../_shared/screen/language-gate.ts";
+// Stage 0d, the graduation-year gate (2026-11-23): like 0c, a JD fetched after screening meets it only here.
+import { screenGradYear, type GradYearDropCode } from "../_shared/screen/grad-year-gate.ts";
+// Stage 0e, the advanced-degree gate (S25, 2026-11-24): a JD refetched after screening meets it only here too.
+import { screenDegree, type DegreeDropCode } from "../_shared/screen/degree-gate.ts";
+// Stage 0f, the salary floor (S20, 2026-11-24), and the posting columns it reads.
+import { screenSalary, type SalaryDropCode, type SalaryJob } from "../_shared/screen/salary-screen.ts";
 // The matcher's twin of the cascade's experience_ceiling rule (same parser, same max_years).
 import { screenRequiredExperience, type ExperienceDropCode } from "../_shared/screen/required-experience.ts";
 // The screener's preference shape, extended below rather than redefined, so the fields match.
@@ -39,7 +45,7 @@ import type { ScreenPreferences } from "../_shared/screen/screen-batch.ts";
 import { advanceScoredRow, writeMatchScore, type MatchScoreClient } from "./write-score.ts";
 
 // Every code a pre-gate drop can carry: each gate's own, so drop_reason groups with the screener's.
-export type PreGateDropCode = TechGateDropCode | WorkAuthDropCode | LanguageDropCode | ExperienceDropCode;
+export type PreGateDropCode = TechGateDropCode | WorkAuthDropCode | LanguageDropCode | GradYearDropCode | DegreeDropCode | SalaryDropCode | ExperienceDropCode;
 
 // Everything the three gates read, loaded together by the matcher from the user's current rows.
 // ALL REQUIRED: a caller that leaves one out does not compile, so no gate can be skipped by
@@ -72,6 +78,10 @@ export interface PreGateJob {
   readonly board: BoardLocationHints;
   // jobs.min_experience_years as stored (PostgREST sends numerics as strings); null is the norm.
   readonly minExperienceYears: number | string | null;
+  // jobs.salary_min / salary_max / salary_currency (S20). REQUIRED like the fields above (peer 1 r6, 2026-11-24), so a
+  // caller that forgets to pass the columns fails `deno check` instead of silently turning the floor off. Inside it,
+  // absent columns still mean "no salary stated" = keep, the ruling's own answer for a silent posting.
+  readonly salary: SalaryJob;
 }
 
 // The first objection any pre-gate stage has, in the screener's order, or null for none.
@@ -96,6 +106,18 @@ export function firstPreGateDrop(job: PreGateJob, preferences: PreGatePreference
   const language = screenLanguage(job.descriptionRaw, preferences.spokenLanguages);
   // A language rejection ends the check.
   if (language.drop) return { code: language.code, reason: language.reason };
+  // Stage 0d, in the screener's order: a JD restricted to graduation years that exclude the user's (null year keeps).
+  const gradYear = screenGradYear(job.descriptionRaw, preferences.graduationYear);
+  // A grad-year rejection ends the check.
+  if (gradYear.drop) return { code: gradYear.code, reason: gradYear.reason };
+  // Stage 0e, in the screener's order: a hard advanced-degree requirement (Master's/PhD level).
+  const degree = screenDegree(job.descriptionRaw);
+  // A degree rejection ends the check.
+  if (degree.drop) return { code: degree.code, reason: degree.reason };
+  // Stage 0f, in the screener's order: stated pay outside the band (columns, else the JD text; no salary or no band keeps).
+  const salary = screenSalary(job.salary, preferences.salaryBand, job.descriptionRaw);
+  // A salary rejection ends the check.
+  if (salary.drop) return { code: salary.code, reason: salary.reason };
   // The experience ceiling, last, as the cascade runs after the two stage gates.
   const experience = screenRequiredExperience(
     // The JD and the stored column; the parser fills in when the column is null.

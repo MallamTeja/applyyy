@@ -30,6 +30,12 @@ import { ashbyLocationFields, boardLocationHints, screenWorkAuth, type RemoteLoc
 import { requiredExperienceYears } from "./required-experience.ts";
 // Stage 0c, the required-language gate (2026-11-23).
 import { screenLanguage } from "./language-gate.ts";
+// Stage 0d, the graduation-year gate (2026-11-23).
+import { screenGradYear } from "./grad-year-gate.ts";
+// Stage 0e, the advanced-degree gate (S25, 2026-11-24).
+import { screenDegree } from "./degree-gate.ts";
+// Stage 0f, the salary floor (S20, 2026-11-24), and the band shape its preferences field carries.
+import { screenSalary, type SalaryBand } from "./salary-screen.ts";
 // The one "is this JD thin?" rule (round 4, 2026-11-21), shared with the web's "No description" pill.
 import { isThinDescription } from "./jd-substance.ts";
 // Row shapes from the schema owner. Never redefined — a redefined type drifts.
@@ -136,6 +142,12 @@ export interface ScreenPreferences extends TechGatePreferences {
   // The languages the user can work in (2026-11-23). REQUIRED like the two above, so no caller screens without
   // stating it; null = never set, which opens the language gate.
   readonly spokenLanguages: readonly string[] | null;
+  // The year the user graduates (2026-11-23, Teja: "he graduates 2027"). REQUIRED like the three above, so no caller
+  // screens without stating it; null = unknown, which opens the grad-year gate.
+  readonly graduationYear: number | null;
+  // The user's salary band, search_preferences min_salary / max_salary / salary_currency as read (S20, 2026-11-24).
+  // REQUIRED like the four above, so no caller screens without stating it; null = no preferences row (screen open).
+  readonly salaryBand: SalaryBand | null;
 }
 
 // Everything one screened batch produced.
@@ -324,6 +336,46 @@ export function planScreenedApplications(
       inserts.push({ job_id: entry.jobId, status: "dropped_filter", drop_reason: langVerdict.code });
       // The prose quotes the sentence or the body counts, so a wrong drop is diagnosable.
       dropped.push({ jobId: entry.jobId, title: entry.row.title, ruleType: langVerdict.code, reason: langVerdict.reason });
+      // Nothing after a drop runs.
+      continue;
+    }
+
+    // STAGE 0d: a JD restricted to graduation years that exclude the user's (Teja 2026-11-23 21:45, S18: Quora's
+    // "A 2025 or 2026 graduate" for a 2027 graduate). Its own gate and drop code, after language.
+    const gradVerdict = screenGradYear(entry.row.description_raw ?? null, preferences.graduationYear);
+    // The open-gate warning is the only sign the year is unknown.
+    if ("warning" in gradVerdict) warnings.add(gradVerdict.warning);
+    // A drop is recorded under the gate's own code.
+    if (gradVerdict.drop) {
+      // drop_reason names the gate, never a cascade rule.
+      inserts.push({ job_id: entry.jobId, status: "dropped_filter", drop_reason: gradVerdict.code });
+      // The prose quotes the restricting statement, so a wrong drop is diagnosable.
+      dropped.push({ jobId: entry.jobId, title: entry.row.title, ruleType: gradVerdict.code, reason: gradVerdict.reason });
+      // Nothing after a drop runs.
+      continue;
+    }
+
+    // STAGE 0e: a JD that requires an advanced degree (Master's/PhD level) the user does not hold (S25; S35 HackerRank
+    // cac40516 listed "M.Tech./M.S./Ph.D." under "Who you are"). "Preferred" and "Bachelor's or Master's" keep.
+    const degreeVerdict = screenDegree(entry.row.description_raw ?? null);
+    // A drop is recorded under the gate's own code.
+    if (degreeVerdict.drop) {
+      // drop_reason names the gate, never a cascade rule.
+      inserts.push({ job_id: entry.jobId, status: "dropped_filter", drop_reason: degreeVerdict.code });
+      // The prose quotes the requirement statement, so a wrong drop is diagnosable.
+      dropped.push({ jobId: entry.jobId, title: entry.row.title, ruleType: degreeVerdict.code, reason: degreeVerdict.reason });
+      // Nothing after a drop runs.
+      continue;
+    }
+
+    // STAGE 0f: stated pay outside the user's band (S20, Teja 2026-11-24 19:06): below min and above max drop; no salary keeps.
+    const salaryVerdict = screenSalary(entry.row, preferences.salaryBand, entry.row.description_raw ?? null);
+    // A drop is recorded under the screen's own code.
+    if (salaryVerdict.drop) {
+      // drop_reason names the screen, never a cascade rule.
+      inserts.push({ job_id: entry.jobId, status: "dropped_filter", drop_reason: salaryVerdict.code });
+      // The prose quotes the posting's range and the band, so a wrong drop is diagnosable.
+      dropped.push({ jobId: entry.jobId, title: entry.row.title, ruleType: salaryVerdict.code, reason: salaryVerdict.reason });
       // Nothing after a drop runs.
       continue;
     }

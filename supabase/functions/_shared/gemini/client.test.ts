@@ -1112,17 +1112,17 @@ test("overload backoff honours Google's Retry-After instead of its own schedule"
   assert.deepEqual(rig.clock.sleepLog, [10000]);
 });
 
-test("fallback: the primary's first 503 switches every remaining attempt, tags name the model called", async () => {
-  // Primary sheds load once; the fallback 503s twice, then answers.
+test("fallback: models alternate on each 503 after the switch, tags name the model called", async () => {
+  // Primary 503, fallback 503, primary 503, then the fallback answers.
   const rig = overloadRig([503, 503, 503, 200]);
   const outcome = await generateGeminiContent(rig.db, { ...rig.base, model: "m-primary", fallbackModel: "m-fallback" });
   assert.equal(outcome.ok, true);
-  // Measured from the requests: switched after the first 503 and never switched back.
-  assert.deepEqual(rig.models(), ["m-primary", "m-fallback", "m-fallback", "m-fallback"]);
+  // Measured from the requests: each transient failure hands the next attempt to the other model (S30).
+  assert.deepEqual(rig.models(), ["m-primary", "m-fallback", "m-primary", "m-fallback"]);
   // Each last_error names the model that produced it (shape: the tag is the final token).
-  assert.deepEqual(rig.errors().map((e) => e!.match(/ model=([^\s]+)$/)?.[1]), ["m-primary", "m-fallback", "m-fallback"]);
-  // The switch waits only the brief gap (1000 x 1.25); later fallback 503s get the overload backoff.
-  assert.deepEqual(rig.clock.sleepLog, [1250, 16000, 48000]);
+  assert.deepEqual(rig.errors().map((e) => e!.match(/ model=([^\s]+)$/)?.[1]), ["m-primary", "m-fallback", "m-primary"]);
+  // Every gap is a switch, so each waits only the brief short-schedule gap (base x 1.25), never the overload backoff.
+  assert.deepEqual(rig.clock.sleepLog, [1250, 3750, 8750]);
 });
 
 test("a fallback attempt still calls claim_gemini_key: the kill switch and budget gate every attempt", async () => {
@@ -1155,6 +1155,55 @@ test("only a 503 switches: a 429 (4xx) and a 500 stay on the primary, then the 5
   await generateGeminiContent(rig.db, { ...rig.base, model: "m-primary", fallbackModel: "m-fallback" });
   // The first three attempts stay on the primary; only the attempt after the 503 moves.
   assert.deepEqual(rig.models(), ["m-primary", "m-primary", "m-primary", "m-fallback"]);
+});
+
+// S30 (2026-11-24): the chat said "AI busy" while the fallback was configured. Live gemini_usage,
+// last 7 days, resume-assist: gemini-3.5-flash-lite (primary) ok 123 of 179 attempts, gemini-3.6-flash
+// (fallback) ok 2 of 35. A one-way switch spent every remaining attempt on the worse model.
+
+// Wraps the overload rig so a 200 answers with the model's own id, proving WHICH model's text came back.
+function answerWithModel(rig: ReturnType<typeof overloadRig>): typeof fetch {
+  // Same recording and status script as the rig; only the success body changes.
+  return async (input, init) => {
+    // The rig records the URL and plays the scripted status.
+    const res = await rig.base.fetchSeam(input as string, init);
+    // Error answers pass through untouched, still shaped like Google's 503.
+    if (res.status !== 200) return res;
+    // The model segment of this request, the text a 200 answers with.
+    const model = new URL(String(input)).pathname.match(/models\/([^/:]+):/)?.[1];
+    // A real generateContent body whose text names the model that produced it.
+    return new Response(JSON.stringify({ candidates: [{ content: { parts: [{ text: `from ${model}` }] } }] }), { status: 200 });
+  };
+}
+
+test("fallback answers a primary 503: the call succeeds with the FALLBACK's text", async () => {
+  // Primary sheds load with a real 503 Response; the fallback answers.
+  const rig = overloadRig([503, 200]);
+  // The fallback configured exactly as the GEMINI_FALLBACK_MODEL secret would resolve.
+  const outcome = await generateGeminiContent(rig.db, { ...rig.base, fetchSeam: answerWithModel(rig), model: "m-primary", fallbackModel: "m-fallback" });
+  // Succeeded instead of reporting upstream_unavailable.
+  assert.equal(outcome.ok, true);
+  // Narrows for the text read below.
+  if (!outcome.ok) return;
+  // The answer is the fallback's, measured from the body, not inferred from the URL list.
+  assert.equal(outcome.data.candidates?.[0]?.content?.parts?.[0]?.text, "from m-fallback");
+  // Two attempts: primary, then fallback.
+  assert.deepEqual(rig.models(), ["m-primary", "m-fallback"]);
+});
+
+test("fallback failing transiently switches BACK to the primary: the fallback is not always healthier", async () => {
+  // Primary 503, fallback 503 (as live: 3.6-flash failed 33 of 35 chat attempts), primary answers.
+  const rig = overloadRig([503, 503, 200]);
+  // Same configuration as resume-assist's, minus streaming.
+  const outcome = await generateGeminiContent(rig.db, { ...rig.base, fetchSeam: answerWithModel(rig), model: "m-primary", fallbackModel: "m-fallback" });
+  // Recovered on the third attempt.
+  assert.equal(outcome.ok, true);
+  // Narrows for the text read below.
+  if (!outcome.ok) return;
+  // Alternated: the third attempt went back to the primary instead of staying on the failing fallback.
+  assert.deepEqual(rig.models(), ["m-primary", "m-fallback", "m-primary"]);
+  // And it is the primary's answer that came back.
+  assert.equal(outcome.data.candidates?.[0]?.content?.parts?.[0]?.text, "from m-primary");
 });
 
 test("429 last_error goes through withGoogleError: key shapes redacted, size bounded (review N2)", async () => {

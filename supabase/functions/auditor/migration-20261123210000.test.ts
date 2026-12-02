@@ -31,15 +31,18 @@ test("the column is nullable text[], added re-runnably, and only null rows are s
   assert.match(CODE, /update public\.search_preferences\s+set spoken_languages = array\['English'\]\s+where spoken_languages is null;/);
 });
 
-test("the guard's allowed list equals the sweep's RegateDropCode union, read from source", () => {
+test("the guard's allowed list is the four codes of its day, each still in the sweep's RegateDropCode union", () => {
   // The union declaration in regate-queue.ts.
   const union = /export type RegateDropCode = ([^;]+);/.exec(SWEEP);
   // Found, or the parse below would compare nothing.
   assert.ok(union !== null, "RegateDropCode declaration not found");
-  // Its string literals.
-  const codes = [...union[1]!.matchAll(/"([a-z_]+)"/g)].map((match) => match[1]!).sort();
-  // The four codes this migration is for (guards against a parse that found too few).
-  assert.deepEqual(codes, ["already_applied", "language_required", "title_seniority", "work_auth"]);
+  // Its string literals. Since 20261123220000 (grad_year_mismatch) the union is a SUPERSET of this migration's list;
+  // the exact union-vs-SQL equality moved to migration-20261123220000.test.ts, the newest guard.
+  const union_codes = new Set([...union[1]!.matchAll(/"([a-z_]+)"/g)].map((match) => match[1]!));
+  // The four codes this migration allowed, pinned as history.
+  const codes = ["already_applied", "language_required", "title_seniority", "work_auth"];
+  // Every one is still a sweep code: a renamed code would leave this migration's guard refusing it.
+  for (const code of codes) assert.ok(union_codes.has(code), `${code} is no longer in RegateDropCode`);
   // The SQL closed list, in the one condition that raises.
   const list = /and coalesce\(new\.drop_reason, ''\) not in \(([^)]*)\) then/.exec(CODE);
   // Found.

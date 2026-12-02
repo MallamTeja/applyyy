@@ -50,6 +50,20 @@ export {
 // importing one.
 export { DEFAULT_TIMEOUT_MS, fetchRobotsSource, type RobotsFetcher, type RobotsResponse } from './fetch.ts';
 
+// Policy C (Teja, S16, 2026-11-24): the persistent last-good robots.txt seam and its
+// ruling constants. The store is implemented outside this package (Supabase RPCs in
+// supabase/functions/_shared/robots/last-good-store.ts) so this stays dependency-free.
+export {
+  FAILED_ATTEMPT_BACKOFF_MS,
+  LAST_GOOD_CLOCK_SKEW_MS,
+  LAST_GOOD_FRESH_MS,
+  LAST_GOOD_MAX_AGE_MS,
+  LAST_GOOD_MAX_BODY_BYTES,
+  type LastGoodCopy,
+  type LastGoodRecord,
+  type LastGoodStore,
+} from './last-good.ts';
+
 // The vocabulary. Exported so callers can hold and switch over a RobotsSource rather
 // than re-deriving one, and so a consumer's own exhaustiveness checks work.
 export type { GroupSelection, RobotsGroup, RobotsVerdict, RobotsSource, Rule, Ruleset } from './types.ts';

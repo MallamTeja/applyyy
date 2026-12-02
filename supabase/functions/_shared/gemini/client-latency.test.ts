@@ -180,7 +180,7 @@ test("onText: an HTTP error before the first chunk is handled exactly like the n
 // --- onAttempt: progress hook ---------------------------------------------------------------------
 
 test("onAttempt fires before each attempt with first / fallback / retry and the previous status", async () => {
-  // Primary 503 (switch), fallback 500 (plain retry), fallback succeeds.
+  // Primary 503 (switch), fallback 500 (switch back, S30), primary succeeds.
   const r = rig([503, 500, { sse: [finish] }]);
   // Every hook call, in order.
   const seen: unknown[] = [];
@@ -192,10 +192,10 @@ test("onAttempt fires before each attempt with first / fallback / retry and the 
   assert.deepEqual(seen, [
     { attempt: 1, model: "m-primary", reason: "first" },
     { attempt: 2, model: "m-fallback", reason: "fallback", previousStatus: 503 },
-    { attempt: 3, model: "m-fallback", reason: "retry", previousStatus: 500 },
+    { attempt: 3, model: "m-primary", reason: "retry", previousStatus: 500 },
   ]);
   // Cross-check against the requests themselves.
-  assert.deepEqual(r.calls(), ["m-primary:streamGenerateContent", "m-fallback:streamGenerateContent", "m-fallback:streamGenerateContent"]);
+  assert.deepEqual(r.calls(), ["m-primary:streamGenerateContent", "m-fallback:streamGenerateContent", "m-primary:streamGenerateContent"]);
 });
 
 test("onAttempt reports a 429 rotation as a retry with previousStatus 429", async () => {
@@ -216,17 +216,17 @@ test("onAttempt reports a 429 rotation as a retry with previousStatus 429", asyn
 
 // --- interactive: fail fast -----------------------------------------------------------------------
 
-test("interactive: the first 503 switches to the fallback with NO sleep, and all gaps total <= 1.5 s", async () => {
+test("interactive: every model switch (503 on the primary, any transient on the fallback) goes with NO sleep", async () => {
   // Every attempt sheds load, the worst case the chat hit live (42 s and 67 s waits on 2026-11-18).
   const r = rig([503, 503, 503, 503]);
   // Interactive with a fallback: resume-assist's configuration.
   const outcome = await generateGeminiContent(r.db, { ...r.base, fallbackModel: "m-fallback", interactive: true });
   // Every attempt failed, so the verdict is still a failure.
   assert.equal(outcome.ok, false);
-  // Switched after the first 503, as without interactive.
-  assert.deepEqual(r.calls(), ["m-primary:generateContent", "m-fallback:generateContent", "m-fallback:generateContent", "m-fallback:generateContent"]);
-  // No sleep at the switch: only the two later gaps sleep, and briefly.
-  assert.equal(r.sleepLog.length, 2);
+  // Alternated on every failure, as without interactive.
+  assert.deepEqual(r.calls(), ["m-primary:generateContent", "m-fallback:generateContent", "m-primary:generateContent", "m-fallback:generateContent"]);
+  // Every gap is a switch to the model that did NOT just fail, so none sleeps.
+  assert.equal(r.sleepLog.length, 0);
   // The whole wait budget: today's schedule here sleeps 1250 + 16000 + 48000.
   assert.ok(r.sleepLog.reduce((a, b) => a + b, 0) <= 1500, `slept ${r.sleepLog.join("+")}`);
 });

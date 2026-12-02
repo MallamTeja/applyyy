@@ -25,7 +25,7 @@ import {
 } from "./tech-pregate.ts";
 // The client shape the fake must satisfy.
 import type { MatchScoreClient } from "./write-score.ts";
-// "No board hints": PreGateJob.board is required (pending R, 2026-11-20), and these fixtures carry no Ashby payload.
+// "No board hints": PreGateJob.board is required (pending R, 2026-11-20), and these fixtures carry no Ashby payload. `salary: {}` likewise: PreGateJob.salary is required (S20 r6) and these postings state none.
 import { NO_BOARD_HINTS } from "../_shared/screen/work-auth-gate.ts";
 
 // The two 2026-11-04 stages, OPEN: no country list, the old remote reading, no ceiling. Spread
@@ -54,10 +54,10 @@ const TEJA: PreGatePreferences = {
 };
 
 // A non-engineering posting matching no PREFS title or keyword, the 99.6% case Teja measured.
-const PARTNERSHIPS: PreGateJob = { title: "Partnerships Lead", descriptionRaw: "Grow our channel partners.", locationRaw: null, minExperienceYears: null, board: NO_BOARD_HINTS };
+const PARTNERSHIPS: PreGateJob = { title: "Partnerships Lead", descriptionRaw: "Grow our channel partners.", locationRaw: null, minExperienceYears: null, board: NO_BOARD_HINTS, salary: {} };
 
 // A posting PREFS recognises by title.
-const ENGINEER: PreGateJob = { title: "Senior Software Engineer", descriptionRaw: null, locationRaw: null, minExperienceYears: null, board: NO_BOARD_HINTS };
+const ENGINEER: PreGateJob = { title: "Senior Software Engineer", descriptionRaw: null, locationRaw: null, minExperienceYears: null, board: NO_BOARD_HINTS, salary: {} };
 
 // One applications row plus the RPC, modelling the live semantics (migration 20261008160000):
 // the write applies only when every .eq() filter matches, set_updated_at bumps the stamp,
@@ -136,7 +136,7 @@ function fakeRow(opts: { status?: string; writeError?: string } = {}) {
 // --- 2026-11-04: the work-auth and experience stages re-run on re-run rows ----------------
 
 // A software engineer posting the tech gate passes, varied only in the field each test is about.
-const swe = (over: Partial<PreGateJob>): PreGateJob => ({ title: "Software Engineer", descriptionRaw: "React frontend.", locationRaw: "Bengaluru, India", minExperienceYears: null, board: NO_BOARD_HINTS, ...over });
+const swe = (over: Partial<PreGateJob>): PreGateJob => ({ title: "Software Engineer", descriptionRaw: "React frontend.", locationRaw: "Bengaluru, India", minExperienceYears: null, board: NO_BOARD_HINTS, salary: {}, ...over });
 
 // The live leak: a US on-site row sent back by the master-change re-run.
 test("pre-gate 11-04: a US on-site re-run row drops as work_auth, column and event agreeing", async () => {
@@ -253,7 +253,7 @@ test("pre-gate: an empty config continues with no writes, even for a non-enginee
 test("pre-gate: an excluded term is dropped with code tech_gate", async () => {
   // Matches the "sales" exclusion AND the "software engineer" title: exclusions win.
   const { db, row } = fakeRow();
-  const outcome = await preGateRow(db, "a1", { title: "Sales Software Engineer", descriptionRaw: null, locationRaw: null, minExperienceYears: null, board: NO_BOARD_HINTS }, PREFS);
+  const outcome = await preGateRow(db, "a1", { title: "Sales Software Engineer", descriptionRaw: null, locationRaw: null, minExperienceYears: null, board: NO_BOARD_HINTS, salary: {} }, PREFS);
   // The exclusion code, distinct from the unclassified one.
   assert.equal(outcome.kind === "dropped" && outcome.code, "tech_gate");
   // The column agrees.
@@ -574,4 +574,37 @@ test("language 11-23: a JD requiring German drops as language_required after wor
   assert.equal(firstPreGateDrop(swe({ descriptionRaw: "React frontend. Fluent German (C1) is required." }), { ...TEJA, spokenLanguages: null }), null);
   // Work-auth still answers first: a US-locked row is work_auth, not language_required.
   assert.equal(firstPreGateDrop(swe({ locationRaw: "Remote - US", descriptionRaw: "React frontend. Fluent German (C1) is required." }), withEnglish)?.code, "work_auth");
+});
+
+// 2026-11-23 (Teja 21:45, S18): stage 0d, the graduation-year gate, in the screener's order. A JD that arrives AFTER
+// screening (jd-refetch) meets the gate only here.
+test("grad-year 11-23: Quora's 2025/2026-only JD drops as grad_year_mismatch after language; 2027 listed keeps; unknown year keeps", () => {
+  // Teja's config with the seeded year.
+  const withYear: PreGatePreferences = { ...TEJA, spokenLanguages: null, graduationYear: 2027 };
+  // An Indian row (work-auth passes) restricted to 2025/2026 graduates.
+  assert.equal(firstPreGateDrop(swe({ descriptionRaw: "React frontend. A 2025 or 2026 graduate." }), withYear)?.code, "grad_year_mismatch");
+  // A range that includes 2027: no objection.
+  assert.equal(firstPreGateDrop(swe({ descriptionRaw: "React frontend. Batch 2026-2028 welcome." }), withYear), null);
+  // Year unknown: the gate is open.
+  assert.equal(firstPreGateDrop(swe({ descriptionRaw: "React frontend. A 2025 or 2026 graduate." }), { ...withYear, graduationYear: null }), null);
+  // Language still answers first: a German-required, 2025-only JD is language_required.
+  assert.equal(firstPreGateDrop(swe({ descriptionRaw: "React frontend. Fluent German (C1) is required. A 2025 graduate." }), { ...withYear, spokenLanguages: ["English"] })?.code, "language_required");
+});
+
+// 2026-11-24 (S25, S20): stages 0e and 0f in the screener's order. A JD refetched after screening meets them only here.
+test("degree + salary 11-24: S35 degree drops as degree_mismatch; under 5 LPA salary_below_min; over 50 LPA salary_above_max", () => {
+  // Teja's config with every newer gate open except the band (5-50 LPA per year, Teja 19:06).
+  const prefs: PreGatePreferences = { ...TEJA, spokenLanguages: null, graduationYear: null, salaryBand: { min_salary: "500000.00", max_salary: "5000000.00", salary_currency: "INR" } };
+  // An Indian row listing an advanced degree under "Who you are".
+  assert.equal(firstPreGateDrop(swe({ descriptionRaw: "React frontend.\nWho you are\nM.Tech./M.S./Ph.D. in AI/ML." }), prefs)?.code, "degree_mismatch");
+  // An Indian row paying INR 60,000 a year.
+  assert.equal(firstPreGateDrop(swe({ salary: { salary_min: "60000", salary_max: "60000", salary_currency: "INR" } }), prefs)?.code, "salary_below_min");
+  // Exactly 50 LPA is inside (the max is inclusive).
+  assert.equal(firstPreGateDrop(swe({ salary: { salary_min: "5000000", salary_max: null, salary_currency: "INR" } }), prefs), null);
+  // Over 50 LPA drops under the ceiling's code.
+  assert.equal(firstPreGateDrop(swe({ salary: { salary_min: "6000000", salary_max: null, salary_currency: "INR" } }), prefs)?.code, "salary_above_max");
+  // No columns: the JD's "60 LPA" is read (the pre-gate passes descriptionRaw to the screen).
+  assert.equal(firstPreGateDrop(swe({ descriptionRaw: "React frontend. 60 LPA." }), prefs)?.code, "salary_above_max");
+  // No salary anywhere: keeps.
+  assert.equal(firstPreGateDrop(swe({}), prefs), null);
 });

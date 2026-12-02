@@ -45,6 +45,12 @@ import { createDeadline } from '../../../supabase/functions/_shared/agent/deadli
 // in worker/test/scout-run-outcome.test.ts because this file cannot be imported by a test.
 import { SCOUT_BUDGET_MS, boardsWithinBudget, scoutRunClose } from '../scout/run-outcome.ts';
 import type { AtsProvider, JobInsert } from '../../../packages/shared-types/src/tables.ts';
+// The agent key header (the env var name and the header builder apply.ts uses): the robots
+// last-good store's write RPCs refuse a client without it (42501).
+import { AGENT_KEY_ENV_VAR, agentKeyHeaders } from '../../../supabase/functions/_shared/db/agent-key.ts';
+// Robots policy C (S16, 2026-11-24): the Supabase-backed last-good robots store and the process
+// seam board-pages.ts reads, so a Workday robots 429 no longer stops every board for the run.
+import { makeLastGoodStore, setRobotsLastGoodStore } from '../../../supabase/functions/_shared/robots/last-good-store.ts';
 
 function required(name: string): string {
   const value = process.env[name];
@@ -84,6 +90,10 @@ async function main(): Promise<void> {
   const force = process.argv.includes('--force') || process.env.SCOUT_FORCE === 'true';
 
   const client = createClient(supabaseUrl, anonKey, {
+    // The agent key, as apply.ts sends it: the last-good store's put/mark RPCs refuse a keyless
+    // client. From the APPLYY_AGENT_KEY env var; unset means no header, so store reads still work
+    // and a refused write falls back to today's fail-closed refusal.
+    global: { headers: agentKeyHeaders(process.env[AGENT_KEY_ENV_VAR]) },
     auth: { persistSession: false, autoRefreshToken: false },
   });
 
@@ -91,6 +101,10 @@ async function main(): Promise<void> {
   if (authResult.error || !authResult.data.user) {
     throw new Error(`[applyy-scout] sign-in failed: ${authResult.error?.message ?? 'no user'}`);
   }
+  // Policy C: every robots read this run (board pages and Workday detail reads, via
+  // board-pages.ts) keeps and obeys the last good robots.txt. Set after sign-in, because the
+  // store's RPCs run as this user, and before the first board read.
+  setRobotsLastGoodStore(makeLastGoodStore(client));
 
   const userId = authResult.data.user.id;
   console.log(`[applyy-scout] authenticated as operator ${email} (${userId})`);
@@ -541,7 +555,10 @@ async function main(): Promise<void> {
         // Counted for the summary line.
         totalRobotsDeferred += 1;
         // log, not error: this is the planned "retry later" path, not a failed poll.
-        console.log(`[applyy-scout] deferred ${board.company_name}: robots.txt unavailable (HTTP ${err.status ?? '429 Retry-After'}), retry next run, failure count unchanged. ${msg}`);
+        // The cause, named honestly: a policy C backoff (source 'deferred') made NO robots GET, so
+        // its null status is not a 429; only a 'wait' (also null) is a 429 with Retry-After.
+        const cause = err.source === 'deferred' ? 'no read, policy C 24 h backoff' : `HTTP ${err.status ?? '429 Retry-After'}`;
+        console.log(`[applyy-scout] deferred ${board.company_name}: robots.txt unavailable (${cause}), retry next run, failure count unchanged. ${msg}`);
         // Next board; nothing written for this one.
         continue;
       }

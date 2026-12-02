@@ -56,8 +56,10 @@ export interface GroupSelection {
 // Ruleset, empty or otherwise. That is what makes the soft-200 unrepresentable
 // rather than merely guarded against.
 export type RobotsSource =
-  // A real, shape-validated policy. May contain zero groups, legitimately.
-  | { readonly kind: 'policy'; readonly ruleset: Ruleset }
+  // A real, shape-validated policy. May contain zero groups, legitimately. `body` is the
+  // raw text the ruleset was parsed from, kept so policy C (last-good.ts) can persist
+  // exactly what the host served and re-parse it later through the same shape check.
+  | { readonly kind: 'policy'; readonly ruleset: Ruleset; readonly body: string }
   // 404 or 410. The host SUCCESSFULLY told us it publishes no policy. This is the
   // one arm that permits, and it is a definitive answer, not an absence of one.
   | { readonly kind: 'definitively-absent'; readonly status: number }
@@ -73,7 +75,14 @@ export type RobotsSource =
   // `indeterminate` because a broken host and a dead host need different fixes.
   | { readonly kind: 'not-robots-txt'; readonly reason: string }
   // 429 with a Retry-After we could read and that is short enough to honour.
-  | { readonly kind: 'rate-limited'; readonly retryAfterMs: number };
+  | { readonly kind: 'rate-limited'; readonly retryAfterMs: number }
+  // POLICY C BACKOFF (last-good.ts): we did NOT ask, because the last read of this host
+  // failed under 24 h ago and no stored copy under 7 days exists. Its own arm, not a
+  // reused `indeterminate`: the scouts tell "skip, retry later" from "count a failure"
+  // by the HTTP status of the robots.txt GET, and a deferral made no GET at all, so as
+  // `indeterminate` it would be counted as a failed poll (the 11-18 consecutive_failures
+  // problem). `lastFailedAtMs` says when the failure that started the backoff happened.
+  | { readonly kind: 'deferred'; readonly reason: string; readonly lastFailedAtMs: number };
 
 // THE ANSWER THE CALLER ACTS ON. A discriminated union, NOT a boolean, and
 // deliberately carrying no convenience `allowed` field: the moment one exists every

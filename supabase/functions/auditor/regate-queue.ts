@@ -56,7 +56,9 @@ export interface QueueRow {
 // The only drop_reasons this sweep may write; the DB trigger accepts exactly these from the auditor on this edge.
 // title_seniority since 2026-11-21 (Teja 20:12, "Drop AVP/VP/Director"): migration 20261121203000 opens the trigger to it.
 // language_required since 2026-11-23 (BBHT 5e108a32): migration 20261123210000 opens the trigger to it.
-export type RegateDropCode = "work_auth" | "already_applied" | "title_seniority" | "language_required";
+// grad_year_mismatch since 2026-11-23 (Teja 21:45, S18): migration 20261123220000 opens the trigger to it.
+// degree_mismatch (S25) and salary_below_min / salary_above_max (S20) since 2026-11-24: the same migration opens the trigger to them.
+export type RegateDropCode = "work_auth" | "already_applied" | "title_seniority" | "language_required" | "grad_year_mismatch" | "degree_mismatch" | "salary_below_min" | "salary_above_max";
 
 // What the sweep decided for one row; pure, so a test can pin it without a database.
 export type RegateVerdict =
@@ -129,6 +131,34 @@ export function regateVerdict(row: QueueRow, preferences: PreGatePreferences, co
     if (row.status === "approved") return { kind: "flag_approved", reason: gates.language.reason };
     // Still waiting for him: drop it under the gate's own code.
     if (row.status === "awaiting_approval") return { kind: "drop", code: "language_required", reason: gates.language.reason };
+    // Any other status was never asked for.
+    throw new Error(`regate: unexpected status ${row.status}`);
+  }
+  // A JD restricted to graduation years that exclude the user's (2026-11-23): the same shape again, his yes on an
+  // approved row stands and is reported; a waiting row drops.
+  if (gates.gradYear !== null) {
+    // Approved: report only.
+    if (row.status === "approved") return { kind: "flag_approved", reason: gates.gradYear.reason };
+    // Still waiting for him: drop it under the gate's own code.
+    if (row.status === "awaiting_approval") return { kind: "drop", code: "grad_year_mismatch", reason: gates.gradYear.reason };
+    // Any other status was never asked for.
+    throw new Error(`regate: unexpected status ${row.status}`);
+  }
+  // A JD that requires an advanced degree (S25, 2026-11-24): the same shape, his yes on an approved row stands.
+  if (gates.degree !== null) {
+    // Approved: report only.
+    if (row.status === "approved") return { kind: "flag_approved", reason: gates.degree.reason };
+    // Still waiting for him: drop it under the gate's own code.
+    if (row.status === "awaiting_approval") return { kind: "drop", code: "degree_mismatch", reason: gates.degree.reason };
+    // Any other status was never asked for.
+    throw new Error(`regate: unexpected status ${row.status}`);
+  }
+  // Stated pay outside the band (S20, Teja 2026-11-24 19:06: below min or above max): the same shape again.
+  if (gates.salary !== null) {
+    // Approved: report only.
+    if (row.status === "approved") return { kind: "flag_approved", reason: gates.salary.reason };
+    // Still waiting for him: drop it under the screen's own code.
+    if (row.status === "awaiting_approval") return { kind: "drop", code: gates.salary.code, reason: gates.salary.reason };
     // Any other status was never asked for.
     throw new Error(`regate: unexpected status ${row.status}`);
   }

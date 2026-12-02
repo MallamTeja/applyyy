@@ -31,6 +31,12 @@ function languageObjection(verdict: LanguageVerdict): { readonly code: LanguageD
   // Only a drop is an objection.
   return verdict.drop ? { code: verdict.code, reason: verdict.reason } : null;
 }
+// The graduation-year gate (2026-11-23), asked directly like language.
+import { screenGradYear, type GradYearDropCode } from "../_shared/screen/grad-year-gate.ts";
+// The advanced-degree gate (S25) and the salary floor (S20), 2026-11-24, asked directly like grad-year.
+import { screenDegree, type DegreeDropCode } from "../_shared/screen/degree-gate.ts";
+// The salary floor's verdict and drop code.
+import { screenSalary, type SalaryDropCode } from "../_shared/screen/salary-screen.ts";
 // The grade-line check reads text, never markup, as screenTechRole does.
 import { stripHtml } from "../_shared/ats/types.ts";
 // The screener's same-ATS-posting key, so the auditor and the screener build it identically (W2, 2026-11-20).
@@ -56,6 +62,13 @@ export interface AuditorJobEmbed extends BoardHintColumns {
   readonly min_experience_years: number | string | null;
   // How the job was found; "manual" means pasted by Teja.
   readonly discovered_via: unknown;
+  // jobs.salary_* (S20, 2026-11-24). Both auditor/index.ts reads select them (salary-select.test.ts pins that); optional
+  // only so older fixtures stay valid. Absent = no salary stated = keep. PostgREST sends numeric as a string, so the screen checks the shape.
+  readonly salary_min?: unknown;
+  // The posting's stated ceiling.
+  readonly salary_max?: unknown;
+  // The posting's currency; a different one than the band's keeps.
+  readonly salary_currency?: unknown;
 }
 
 // The verdict for one row: the gate's objection, or null when there is none.
@@ -80,6 +93,8 @@ export function auditorPreGateDrop(job: AuditorJobEmbed | null, preferences: Pre
     minExperienceYears: job.min_experience_years,
     // Ashby's structured locations; NO_BOARD_HINTS when the embed carries none.
     board: boardHintsFromSelect(job),
+    // The salary columns when the embed carries them (S20); absent keeps.
+    salary: job,
   }, preferences);
 }
 
@@ -98,6 +113,12 @@ export interface AuditorRegateGates {
   readonly seniority: { readonly code: "title_seniority"; readonly reason: string } | null;
   // The required-language objection (a JD requiring a language not in spoken_languages), or null (2026-11-23).
   readonly language: { readonly code: LanguageDropCode; readonly reason: string } | null;
+  // The graduation-year objection (a JD restricted to years that exclude the user's), or null (2026-11-23).
+  readonly gradYear: { readonly code: GradYearDropCode; readonly reason: string } | null;
+  // The advanced-degree objection (a JD that requires a Master's/PhD-level degree), or null (S25, 2026-11-24).
+  readonly degree: { readonly code: DegreeDropCode; readonly reason: string } | null;
+  // The salary-floor objection (stated pay below the band's minimum), or null (S20, 2026-11-24).
+  readonly salary: { readonly code: SalaryDropCode; readonly reason: string } | null;
 }
 
 // Both verdicts for one queue row's job. Same refusals as auditorPreGateDrop: a missing job throws, a pasted job passes.
@@ -105,7 +126,7 @@ export function auditorRegateGates(job: AuditorJobEmbed | null, preferences: Pre
   // No job: the gates cannot judge, and a pass would be the fail-open (CLAUDE.md section 6).
   if (job === null) throw new Error("auditor re-gate: no job embed for this row");
   // Teja pasted it himself: no automatic gate applies.
-  if (isHumanPicked(job.discovered_via)) return { workAuth: null, experience: null, seniority: null, language: null };
+  if (isHumanPicked(job.discovered_via)) return { workAuth: null, experience: null, seniority: null, language: null, gradYear: null, degree: null, salary: null };
   // The work-auth gate, fed exactly what firstPreGateDrop feeds it (matcher/tech-pregate.ts:83-90).
   const auth = screenWorkAuth(
     // Title, place, body and the Ashby hints.
@@ -132,6 +153,13 @@ export function auditorRegateGates(job: AuditorJobEmbed | null, preferences: Pre
     seniority: seniorityGradeDrop(job.title ?? "", stripHtml(job.description_raw)),
     // The language gate on the raw body (it strips HTML itself) and the user's list; null list keeps.
     language: languageObjection(screenLanguage(job.description_raw ?? null, preferences.spokenLanguages)),
+    // The grad-year gate on the raw body (it strips HTML itself) and the user's year; a null year keeps. Its verdict
+    // has the same drop/keep shape, so the same narrowing reads it (a keep's warning is the screener's to report).
+    gradYear: ((verdict) => (verdict.drop ? { code: verdict.code, reason: verdict.reason } : null))(screenGradYear(job.description_raw ?? null, preferences.graduationYear)),
+    // The degree gate on the raw body (it strips HTML itself); the same drop/keep narrowing.
+    degree: ((verdict) => (verdict.drop ? { code: verdict.code, reason: verdict.reason } : null))(screenDegree(job.description_raw ?? null)),
+    // The salary band on the embed's salary columns, else the JD text (S20, Teja 2026-11-24 19:06: below min or above max drops).
+    salary: ((verdict) => (verdict.drop ? { code: verdict.code, reason: verdict.reason } : null))(screenSalary(job, preferences.salaryBand, job.description_raw ?? null)),
   };
 }
 

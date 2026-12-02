@@ -710,3 +710,62 @@ test("language 11-23: a JD requiring fluent German is born dropped as language_r
   // The open-gate warning is in the summary.
   assert.ok(unset.warnings.some((warning) => warning.includes("language gate open")), JSON.stringify(unset.warnings));
 });
+
+// 2026-11-23 (Teja 21:45, S18): stage 0d in the screener. A row whose JD restricts eligibility to graduation years that
+// exclude the user's is born dropped as grad_year_mismatch; a list naming 2027 passes; an unknown year passes and warns.
+test("grad-year 11-23: Quora's 'A 2025 or 2026 graduate' is born dropped as grad_year_mismatch; 2027 listed passes; unknown year warns", () => {
+  // Teja's seeded year, the language list open so only stage 0d can act.
+  const prefs: ScreenPreferences = { ...TECH_PREFS, spokenLanguages: null, graduationYear: 2027 };
+  // The live Quora requirement line under a plain software title.
+  const quora = planScreenedApplications([{ jobId: "gy-1", row: { ...BASE_ROW, title: "Software Engineer", description_raw: "What we're looking for:\n- A 2025 or 2026 graduate with or pursuing a Bachelor's degree in Computer Science." } }], [], BASE_CONTEXT, prefs);
+  // Dropped under the gate's own code.
+  assert.deepEqual(quora.inserts, [{ job_id: "gy-1", status: "dropped_filter", drop_reason: "grad_year_mismatch" }]);
+  // Canonical's live line names 2027: passes.
+  const canonical = planScreenedApplications([{ jobId: "gy-2", row: { ...BASE_ROW, title: "Software Engineer", description_raw: "We are hiring 2026 and 2027 Graduate Software Engineers." } }], [], BASE_CONTEXT, prefs);
+  // Passed.
+  assert.equal(canonical.inserts[0]!.status, "passed_filters");
+  // Unknown year: open, and the run summary says so.
+  const unset = planScreenedApplications([{ jobId: "gy-3", row: { ...BASE_ROW, title: "Software Engineer", description_raw: "What we're looking for:\n- A 2025 or 2026 graduate with or pursuing a Bachelor's degree in Computer Science." } }], [], BASE_CONTEXT, { ...prefs, graduationYear: null });
+  // Passed, not dropped.
+  assert.equal(unset.inserts[0]!.status, "passed_filters");
+  // The open-gate warning is in the summary.
+  assert.ok(unset.warnings.some((warning) => warning.includes("grad-year gate open")), JSON.stringify(unset.warnings));
+});
+
+// 2026-11-24 (S25 + S35): stage 0e in the screener. A JD listing an advanced degree under a requirements heading is born
+// dropped as degree_mismatch; "preferred" passes. Every earlier gate is open so only stage 0e can act.
+test("degree 11-24: S35 'Who you are / M.Tech./M.S./Ph.D.' is born dropped as degree_mismatch; 'preferred' passes", () => {
+  // Open language, year and band, so only the degree gate can act.
+  const prefs: ScreenPreferences = { ...TECH_PREFS, spokenLanguages: null, graduationYear: null, salaryBand: null };
+  // The live S35 requirement block under a plain software title.
+  const s35 = planScreenedApplications([{ jobId: "dg-1", row: { ...BASE_ROW, title: "Software Engineer", description_raw: "Who you are\n\nM.Tech./M.S./Ph.D. in AI/ML or related disciplines." } }], [], BASE_CONTEXT, prefs);
+  // Dropped under the gate's own code.
+  assert.deepEqual(s35.inserts, [{ job_id: "dg-1", status: "dropped_filter", drop_reason: "degree_mismatch" }]);
+  // A preferred Master's passes.
+  const preferred = planScreenedApplications([{ jobId: "dg-2", row: { ...BASE_ROW, title: "Software Engineer", description_raw: "Requirements\nMaster's degree preferred." } }], [], BASE_CONTEXT, prefs);
+  // Passed.
+  assert.equal(preferred.inserts[0]!.status, "passed_filters");
+});
+
+// 2026-11-24 (S20, Teja 19:06): stage 0f in the screener. The band is 5-50 LPA per year: under it is born dropped as
+// salary_below_min, over it as salary_above_max; a "N LPA" figure in the JD counts when the columns are empty; no band passes.
+test("salary 11-24: under 5 LPA drops as salary_below_min, over 50 LPA as salary_above_max, JD text read, no band passes", () => {
+  // The ruled band as PostgREST returns it after migration 20261123220000, every other gate open.
+  const prefs: ScreenPreferences = { ...TECH_PREFS, spokenLanguages: null, graduationYear: null, salaryBand: { min_salary: "500000.00", max_salary: "5000000.00", salary_currency: "INR" } };
+  // INR 60,000 a year is under 5 lakh.
+  const low = planScreenedApplications([{ jobId: "sl-1", row: { ...BASE_ROW, title: "Software Engineer", salary_min: 60000, salary_max: 60000, salary_currency: "INR" } }], [], BASE_CONTEXT, prefs);
+  // Dropped under the floor's code.
+  assert.deepEqual(low.inserts, [{ job_id: "sl-1", status: "dropped_filter", drop_reason: "salary_below_min" }]);
+  // INR 60-70 lakh a year is over the band's max: dropped under the ceiling's code.
+  const high = planScreenedApplications([{ jobId: "sl-2", row: { ...BASE_ROW, title: "Software Engineer", salary_min: 6000000, salary_max: 7000000, salary_currency: "INR" } }], [], BASE_CONTEXT, prefs);
+  // Dropped.
+  assert.deepEqual(high.inserts, [{ job_id: "sl-2", status: "dropped_filter", drop_reason: "salary_above_max" }]);
+  // No columns, "3 LPA" in the JD: the screener passes the description, so the text figure drops it.
+  const text = planScreenedApplications([{ jobId: "sl-4", row: { ...BASE_ROW, title: "Software Engineer", description_raw: "React frontend. CTC 3 LPA." } }], [], BASE_CONTEXT, prefs);
+  // Dropped under the floor's code.
+  assert.deepEqual(text.inserts, [{ job_id: "sl-4", status: "dropped_filter", drop_reason: "salary_below_min" }]);
+  // No band: the low posting passes.
+  const open = planScreenedApplications([{ jobId: "sl-3", row: { ...BASE_ROW, title: "Software Engineer", salary_min: 60000, salary_max: 60000, salary_currency: "INR" } }], [], BASE_CONTEXT, { ...prefs, salaryBand: null });
+  // Passed.
+  assert.equal(open.inserts[0]!.status, "passed_filters");
+});

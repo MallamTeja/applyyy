@@ -19,6 +19,11 @@ import { fetchPinnedHop } from "../job-link-intake/pinned-get.ts";
 import { checkRobots, tokenFromUserAgentHeader, type RobotsCache, type RobotsResponse } from "../../../packages/master-robots/src/index.ts";
 // The identity robots groups are matched on (pinned-get sends this same header), and the typed errors.
 import { DEFAULT_USER_AGENT, HttpError, RobotsDisallowedError } from "../_shared/http/index.ts";
+// The "policy unknown, skip" refusal every robots consumer maps a policy C backoff to.
+import { RobotsUnavailableError } from "../_shared/http/robots-unavailable.ts";
+// Policy C (S16): the isolate's last-good robots store. This file calls checkRobots itself
+// (robots.txt goes through the pinned hop), so transport.ts's wiring does not reach it.
+import { getRobotsLastGoodStore } from "../_shared/robots/last-good-store.ts";
 
 // What fetchPage needs from the outside world, injectable so node --test proves the guard without a socket.
 export interface PageProbeDeps {
@@ -64,12 +69,17 @@ async function robotsAllows(url: string, address: string, deps: PageProbeDeps): 
   const token = tokenFromUserAgentHeader(DEFAULT_USER_AGENT);
   // No token: refuse rather than match as "*".
   if (token === null) return false;
+  // Read per call, so the store scout-ats sets after this module loaded still applies.
+  const lastGood = getRobotsLastGoodStore();
   // The gate, with its network call swapped for the pinned hop.
   const verdict = await checkRobots(url, token, {
     // The board-read reading (401 = no rules), as fetchBoard uses.
     policy: "scouting",
     // Cached per robots.txt URL; a verdict is per host, so reusing it across rows is correct.
     cache: deps.robotsCache,
+    // The store only when set: exactOptionalPropertyTypes rejects an explicit undefined, and
+    // no store keeps the gate byte-identical to pre-S16.
+    ...(lastGood === null ? {} : { lastGood }),
     // Same host as the hop, so the same checked address.
     fetcher: async (robotsUrl): Promise<RobotsResponse> => {
       // pinned-get throws HttpError on other statuses: the gate reads a throw as indeterminate (refuse).
@@ -82,6 +92,12 @@ async function robotsAllows(url: string, address: string, deps: PageProbeDeps): 
       return res;
     },
   });
+  // Policy C backoff: no robots GET was made, so the policy is unknown. The skip type, like
+  // every other robots consumer, so no reader can count it as a failure; no status exists.
+  if (verdict.kind === "refuse" && verdict.source === "deferred") {
+    // Still a refusal: the page is never requested.
+    throw new RobotsUnavailableError(url, "refuse", verdict.reason, verdict.source, null);
+  }
   // Only an explicit allow; 'refuse' and 'wait' both stop the probe.
   return verdict.kind === "allow";
 }

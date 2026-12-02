@@ -960,6 +960,13 @@ export interface SearchPreferencesRow {
    * work_authorized_countries above, so a missing answer never becomes "speaks nothing". Seeded {English}.
    */
   spoken_languages: string[] | null;
+  /**
+   * The year the user graduates (migration 20261123220000, Teja 2026-11-23 21:45): read by the screener's
+   * grad-year gate, which drops a JD restricting eligibility to graduation years that exclude it (Quora "A 2025
+   * or 2026 graduate"). Seeded from the latest master_profiles education end year. NULL means UNKNOWN: the gate
+   * keeps everything and warns. CHECK 1950-2100.
+   */
+  graduation_year: number | null;
   created_at: string;
   updated_at: string;
 }

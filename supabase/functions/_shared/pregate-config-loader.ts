@@ -16,6 +16,8 @@ import type { ScreenPreferences } from "./screen/screen-batch.ts";
 import { toTechGatePreferences } from "./screen/tech-gate.ts";
 // The screener's shape checks for the work-auth list and the remote policy.
 import { countryList, remoteLocationPolicy } from "./screen/context.ts";
+// The grad-year gate's shape check for the graduation_year column (2026-11-23).
+import { graduationYear } from "./screen/grad-year-gate.ts";
 // The cascade's reading of the experience_ceiling rule's config.
 import { experienceCeilingMaxYears } from "./screen/required-experience.ts";
 
@@ -47,15 +49,27 @@ export interface ConfigReader {
   from(table: string): { select(columns: string): ConfigQuery };
 }
 
+// The salary band from the row as read, or null when there is no row (or a non-object): the salary screen is then
+// open. The values are passed as read; salary-screen.ts owns the shape checks so the screener and this loader agree.
+function salaryBandOf(data: unknown): ScreenPreferences["salaryBand"] {
+  // No row: no band.
+  if (typeof data !== "object" || data === null) return null;
+  // The three columns, each `unknown` until the screen checks it.
+  const row = data as { min_salary?: unknown; max_salary?: unknown; salary_currency?: unknown };
+  // Carried as-is.
+  return { min_salary: row.min_salary, max_salary: row.max_salary, salary_currency: row.salary_currency };
+}
+
 // Read today's gate config. Called by matcher/index.ts and auditor/index.ts.
 export async function loadPreGatePreferences(db: ConfigReader): Promise<LoadedPreGatePreferences> {
   // The user's title/keyword lists, work-auth countries and remote policy. RLS scopes it.
   const prefs = await db
     // Where the screener's config lives.
     .from("search_preferences")
-    // The six columns the gates read. The policy column needs migration 20261104193000; spoken_languages needs
-    // 20261123210000 (2026-11-23), or this read fails 42703 and the run stops as preferences_unreadable.
-    .select("titles, keywords, excluded_keywords, work_authorized_countries, remote_location_policy, spoken_languages")
+    // The ten columns the gates read. The policy column needs migration 20261104193000; spoken_languages needs
+    // 20261123210000 and graduation_year 20261123220000 (2026-11-23), or this read fails 42703 and the run stops as
+    // preferences_unreadable. The three salary columns (S20, 2026-11-24) exist since the first schema.
+    .select("titles, keywords, excluded_keywords, work_authorized_countries, remote_location_policy, spoken_languages, graduation_year, min_salary, max_salary, salary_currency")
     // One row per user; none is a normal (empty) config.
     .maybeSingle();
   // A failed read stops the run: read as "no config" it would pass everything.
@@ -90,6 +104,10 @@ export async function loadPreGatePreferences(db: ConfigReader): Promise<LoadedPr
       remoteLocationPolicy: remoteLocationPolicy((prefs.data as { remote_location_policy?: unknown } | null)?.remote_location_policy),
       // The same list shape check as the countries: anything but a non-empty list of strings is null = gate open.
       spokenLanguages: countryList((prefs.data as { spoken_languages?: unknown } | null)?.spoken_languages),
+      // A whole year 1950-2100, or null = unknown (grad-year gate open).
+      graduationYear: graduationYear((prefs.data as { graduation_year?: unknown } | null)?.graduation_year),
+      // The band as read (S20); no row is null = salary screen open. salary-screen.ts validates the shapes.
+      salaryBand: salaryBandOf(prefs.data),
       // null when no enabled ceiling: no row, or config {} without max_years, keeps every job.
       experienceMaxYears: experienceCeilingMaxYears((ceiling.data as { config?: unknown } | null)?.config),
     },

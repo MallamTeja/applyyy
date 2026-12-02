@@ -255,7 +255,18 @@ test("a missing preferences row yields an open gate rather than an error", async
   // workAuthorizedCountries null = never set: the work-auth gate is open too, never "nowhere".
   // remoteLocationPolicy 'any' = no stored policy: the fail-open reading.
   // spokenLanguages null = never set (2026-11-23): the language gate is open, never "speaks nothing".
-  assert.deepEqual(result.ok && result.value.preferences, { titles: [], keywords: [], excludedKeywords: [], workAuthorizedCountries: null, remoteLocationPolicy: "any", spokenLanguages: null });
+  // graduationYear null = unknown (2026-11-23): the grad-year gate is open.
+  // salaryBand null = no row (S20, 2026-11-24): the salary screen is open.
+  assert.deepEqual(result.ok && result.value.preferences, { titles: [], keywords: [], excludedKeywords: [], workAuthorizedCountries: null, remoteLocationPolicy: "any", spokenLanguages: null, graduationYear: null, salaryBand: null });
+});
+
+// The salary band (S20, 2026-11-24) is carried as read; salary-screen.ts owns the shape checks, so the loader only
+// has to deliver the three columns. Live min_salary arrives from PostgREST as the string "10000.00".
+test("salary band: the three columns arrive as read", async () => {
+  // Teja's live band.
+  const loaded = await loadScreenContext(queries({ searchPreferences: () => Promise.resolve({ rows: [{ titles: [], keywords: [], excluded_keywords: [], min_salary: "10000.00", max_salary: "100000.00", salary_currency: "INR" }], error: null }) }), NOW);
+  // Delivered untouched.
+  assert.deepEqual(loaded.ok && loaded.value.preferences.salaryBand, { min_salary: "10000.00", max_salary: "100000.00", salary_currency: "INR" });
 });
 
 // The language list (2026-11-23) goes through the same shape check as the country list: a NULL element (Postgres
@@ -269,6 +280,22 @@ test("spoken_languages: real entries survive, NULL and blank elements drop, noth
   const junk = await loadScreenContext(queries({ searchPreferences: () => Promise.resolve({ rows: [{ titles: [], keywords: [], excluded_keywords: [], spoken_languages: [null, ""] as unknown as string[] }], error: null }) }), NOW);
   // Never an empty list that would mean "speaks nothing".
   assert.equal(junk.ok && junk.value.preferences.spokenLanguages, null);
+});
+
+// graduation_year (2026-11-23) goes through the grad-year gate's shape check: a whole year is the answer, anything else
+// (a string, 0) is null, so the gate opens rather than comparing against a junk year.
+test("graduation_year: a whole year maps through; a string or 0 maps to null (gate open)", async () => {
+  // The seeded value.
+  const loaded = await loadScreenContext(queries({ searchPreferences: () => Promise.resolve({ rows: [{ titles: [], keywords: [], excluded_keywords: [], graduation_year: 2027 }], error: null }) }), NOW);
+  // Carried as is.
+  assert.equal(loaded.ok && loaded.value.preferences.graduationYear, 2027);
+  // A string from a hand-edited fake, and 0 (Number("")): both unknown.
+  for (const junk of ["2027", 0]) {
+    // The same read with the junk value.
+    const result = await loadScreenContext(queries({ searchPreferences: () => Promise.resolve({ rows: [{ titles: [], keywords: [], excluded_keywords: [], graduation_year: junk as unknown as number }], error: null }) }), NOW);
+    // Null, never a year.
+    assert.equal(result.ok && result.value.preferences.graduationYear, null);
+  }
 });
 
 // An ERROR is still an error, even though an empty result is not. The same distinction

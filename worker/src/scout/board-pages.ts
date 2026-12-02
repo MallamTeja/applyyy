@@ -56,6 +56,9 @@ const RUN_ROBOTS_CACHE: RobotsCache = new Map();
 import { RobotsUnavailableError, isUnknownRobotsStatus } from '../../../supabase/functions/_shared/http/robots-unavailable.ts';
 // Re-exported for scout.ts and the tests, which import it from this module.
 export { RobotsUnavailableError };
+// Robots policy C (S16, 2026-11-24): the process's last-good robots store, set by cli/scout.ts
+// after sign-in; null = policy C off, exactly the pre-S16 gate.
+import { getRobotsLastGoodStore } from '../../../supabase/functions/_shared/robots/last-good-store.ts';
 
 // The per-request timeout for every board page and detail read: the edge transport's own constant
 // (15 s), imported so the two scouts cannot drift (D5 drift #3, 2026-11-21). Without it one hung
@@ -190,13 +193,23 @@ async function gateRobots(
     // Unchanged, for master-robots to classify.
     return response;
   };
-  // The verdict; served from the cache when this origin was read earlier this run.
-  const verdict = await checkRobots(url, SCOUT_ROBOTS_TOKEN, { cache: robotsCache, fetcher, policy: 'scouting' });
+  // Read per call, so a store set after this module loaded (cli/scout.ts, after sign-in) applies.
+  const lastGood = getRobotsLastGoodStore();
+  // The verdict; served from the cache when this origin was read earlier this run. The store is
+  // spread in only when set: exactOptionalPropertyTypes rejects an explicit undefined.
+  const verdict = await checkRobots(url, SCOUT_ROBOTS_TOKEN, { cache: robotsCache, fetcher, policy: 'scouting', ...(lastGood === null ? {} : { lastGood }) });
   // A 'wait' is a 429 with a short, readable Retry-After: unknown for now, retry later. Honoured
   // by not contacting the origin again while the cache holds it (master-robots' failure TTL).
   if (verdict.kind === 'wait') {
     // The skip type: refused, not counted.
     throw new RobotsUnavailableError(url, 'wait', verdict.reason, null, null);
+  }
+  // Policy C backoff: a failed robots read under 24 h old and no kept copy, so NO robots GET was
+  // made and the policy is unknown. The skip type, never a counted failure: without this it falls
+  // to the plain refusal below and scout.ts writes failureMark (the 11-18 bug). No GET, no status.
+  if (verdict.kind === 'refuse' && verdict.source === 'deferred') {
+    // Still refused: the board is never contacted on an unknown answer.
+    throw new RobotsUnavailableError(url, 'refuse', verdict.reason, verdict.source, null);
   }
   // The status behind an 'indeterminate' refusal, when the robots.txt GET returned one.
   const robotsStatus = statuses.get(origin);

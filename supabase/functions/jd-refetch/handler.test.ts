@@ -35,7 +35,7 @@ function candidate(over: Partial<Candidate> = {}): Candidate {
     applicationId: "app-1",
     jobId: "job-1",
     discoveredVia: ["scout_ats"],
-    job: { title: "Software Engineer", descriptionRaw: "Apply now.", locationRaw: "Bengaluru, India", board: NO_BOARD_HINTS, minExperienceYears: null },
+    job: { title: "Software Engineer", descriptionRaw: "Apply now.", locationRaw: "Bengaluru, India", board: NO_BOARD_HINTS, minExperienceYears: null, salary: {} },
     atsProvider: "greenhouse",
     atsJobId: "123",
     applyUrl: "https://boards.greenhouse.io/acme/jobs/123",

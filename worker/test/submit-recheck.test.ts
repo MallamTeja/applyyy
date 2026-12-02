@@ -15,8 +15,8 @@ import { readFileSync } from 'node:fs';
 // The closed-posting phrases the real page matches.
 import { CLOSED_POSTING } from '../src/playwright-page.ts';
 
-// Every gate open: no title list, no countries, any remote, no experience ceiling.
-const OPEN = { titles: [], keywords: [], excludedKeywords: [], workAuthorizedCountries: null, spokenLanguages: null, remoteLocationPolicy: 'any', experienceMaxYears: null } as const;
+// Every gate open: no title list, no countries, any remote, no experience ceiling, no graduation year.
+const OPEN = { titles: [], keywords: [], excludedKeywords: [], workAuthorizedCountries: null, spokenLanguages: null, graduationYear: null, salaryBand: null, remoteLocationPolicy: 'any', experienceMaxYears: null } as const;
 // The same, with a two-year experience ceiling.
 const CEILING_2 = { ...OPEN, experienceMaxYears: 2 };
 // A job today's gates keep.

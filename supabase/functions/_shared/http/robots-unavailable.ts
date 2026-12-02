@@ -19,7 +19,8 @@ import { RobotsDisallowedError } from "./errors.ts";
 // lenient only where that caller opts in by checking for it.
 export class RobotsUnavailableError extends RobotsDisallowedError {
   // The robots.txt HTTP status (429 or 5xx), or null for a 'wait' verdict (a short readable
-  // Retry-After), whose status is 429 by construction. Kept for the scout's skip line.
+  // Retry-After, whose status is 429 by construction) or a 'deferred' refusal (policy C, S16
+  // 2026-11-24: the 24 h backoff made no GET, so there is no status). Kept for the scout's skip line.
   readonly status: number | null;
 
   constructor(url: string, verdict: "refuse" | "wait", reason: string, source: string | null, status: number | null) {

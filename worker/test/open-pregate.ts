@@ -6,8 +6,9 @@ import type { PreGatePreferences } from '../../supabase/functions/matcher/tech-p
 import type { LoadedPreGatePreferences } from '../../supabase/functions/_shared/pregate-config-loader.ts';
 import type { SubmitRecheck } from '../src/apply-one.ts';
 
-// No title list, no countries, any remote, no experience ceiling: nothing is dropped.
-export const OPEN_PREGATE_PREFERENCES: PreGatePreferences = { titles: [], keywords: [], excludedKeywords: [], workAuthorizedCountries: null, spokenLanguages: null, remoteLocationPolicy: 'any', experienceMaxYears: null };
+// No title list, no countries, any remote, no experience ceiling, no graduation year, no salary band: nothing is dropped
+// by config (the degree gate takes no config; these tests carry no advanced-degree JD).
+export const OPEN_PREGATE_PREFERENCES: PreGatePreferences = { titles: [], keywords: [], excludedKeywords: [], workAuthorizedCountries: null, spokenLanguages: null, graduationYear: null, salaryBand: null, remoteLocationPolicy: 'any', experienceMaxYears: null };
 
 // What applyToOne takes.
 export const OPEN_RECHECK: SubmitRecheck = { preferences: OPEN_PREGATE_PREFERENCES };
