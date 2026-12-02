@@ -11,11 +11,11 @@ import { SKILL_PROFILE } from "./skill-profile.ts";
 // The CS Fundamentals row (found by category, so a reorder of rows does not break the pin).
 const cs = SKILL_PROFILE.groups.find((group) => group.category === "CS Fundamentals");
 
-test("S42b: the CS core lists BOTH the v52 and v53 spellings of OS and CN", () => {
-  // The row exists.
+test("S42b: priority 1 lists BOTH the v52 and v53 spellings of OS and CN (Skill_Ranking moved them out of the CS core)", () => {
+  // The row exists (its Keep is DSA, OOP, System Design since Skill_Ranking 2026-11-24 23:55).
   assert.ok(cs !== undefined, "no CS Fundamentals row");
-  // Each spelling, v52 and v53.
-  for (const name of ["Operating Systems", "Operating Systems (OS)", "Computer Networks", "Computer Networks (CN)"]) assert.ok(cs!.core.includes(name), `CS core lacks "${name}"`);
+  // Each spelling, v52 and v53, now in priority 1.
+  for (const name of ["Operating Systems", "Operating Systems (OS)", "Computer Networks", "Computer Networks (CN)"]) assert.ok((SKILL_PROFILE.priority1 ?? []).includes(name), `priority1 lacks "${name}"`);
 });
 
 test("S42b: the v53 spellings carry the same JD aliases as the v52 names", () => {

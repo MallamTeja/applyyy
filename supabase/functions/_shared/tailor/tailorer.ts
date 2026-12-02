@@ -249,8 +249,16 @@ export function shapeSkillGroups(tailored: TailoredProfile, master: MasterProfil
   ], jd);
   // The tier weight (0 = the posting never names it).
   const weightOf = (skill: { readonly name: string; readonly category: string }): number => { const t = tierOf(skill); return t === null ? 0 : JD_TIER_WEIGHT[t]; };
-  // The master skills that may ship at all: not never-listed, and not the dropped spelling of a twin the master also holds.
-  const eligible = master.skills.filter((s) => !never.has(skillTwinKey(s.name)) && !(twinKeep.has(s.name) && master.skills.some((k) => k.name === twinKeep.get(s.name) && k.category === s.category)));
+  // Skill_Ranking "Only if the JD asks" (Teja 2026-11-24 23:55), by twin key like the never-list.
+  const jdOnly = new Set((profile.jdOnly ?? []).map(skillTwinKey));
+  // Skill_Ranking tiers by twin key: P1 then P2; a name in neither ranks after both. Name-keyed, not per group, because
+  // the master files some ranked skills under another category (R in Data Science, Linux in Tools).
+  const tierRank = new Map([...(profile.priority2 ?? []).map((n) => [skillTwinKey(n), 1] as const), ...(profile.priority1 ?? []).map((n) => [skillTwinKey(n), 0] as const)]);
+  // A skill's ranking tier for the fill and display sorts (0 = P1, 1 = P2, 2 = unranked).
+  const prio = (skill: { readonly name: string }): number => tierRank.get(skillTwinKey(skill.name)) ?? 2;
+  // The master skills that may ship at all: not never-listed, not the dropped spelling of a twin the master also holds,
+  // and not a JD-only skill the posting never names (weight 0 after aliases): Teja's "only if the JD asks".
+  const eligible = master.skills.filter((s) => !never.has(skillTwinKey(s.name)) && !(jdOnly.has(skillTwinKey(s.name)) && weightOf(s) === 0) && !(twinKeep.has(s.name) && master.skills.some((k) => k.name === twinKeep.get(s.name) && k.category === s.category)));
   // Per group: how much of the posting it covers, tier-weighted.
   const coverage = new Map(categories.map((c) => [c, eligible.filter((s) => s.category === c).reduce((sum, s) => sum + weightOf(s), 0)]));
   // The groups the model picked a resolvable skill in. An unresolved ref belongs to no group; it is kept below so the
@@ -291,12 +299,17 @@ export function shapeSkillGroups(tailored: TailoredProfile, master: MasterProfil
     // Its count cap: only a profile row's own max (data, for a deliberate small group); without one, the line decides.
     const max = row?.max ?? Number.POSITIVE_INFINITY;
     // Its core, in profile order, as master skills of THIS group (a core name the master lacks matches nothing).
-    const core = (row?.core ?? []).flatMap((name) => eligible.filter((s) => s.category === category && s.name === name));
+    // JD-named core first (stable, so each half keeps profile order): when the two-line limit cannot hold every Keep skill
+    // (AI: 11 Keep, ~9 fit), the fill trims unnamed Keep from the END of the ranking order, never one the JD names.
+    // ponytail: the line fill skips a name that would wrap, so a long mid-list Keep can lose to a shorter later one; a
+    // strict prefix trim would need its own fill loop, add it if Teja wants exact end-trimming.
+    const core = (row?.core ?? []).flatMap((name) => eligible.filter((s) => s.category === category && s.name === name)).sort((a, b) => Number(weightOf(b) > 0) - Number(weightOf(a) > 0));
     // Core position, for the display order.
     const coreRank = new Map(core.map((s, i) => [s.id, i]));
-    // The rest of the group, JD-tier first, then the model's picks, then master order.
+    // The rest of the group, JD-tier first, then Skill_Ranking tier (P1, P2, unranked: "fill remaining room with P1, then
+    // P2"), then the model's picks, then master order.
     const rest = eligible.filter((s) => s.category === category && !coreRank.has(s.id)).sort((a, b) =>
-      weightOf(b) - weightOf(a) || Number(picked.has(b.id)) - Number(picked.has(a.id)) || (masterIndex.get(a.id) ?? 0) - (masterIndex.get(b.id) ?? 0));
+      weightOf(b) - weightOf(a) || prio(a) - prio(b) || Number(picked.has(b.id)) - Number(picked.has(a.id)) || (masterIndex.get(a.id) ?? 0) - (masterIndex.get(b.id) ?? 0));
     // SELECTION order: must-haves first (S32: never dropped for a core name), then core (Teja: "each group ships a fixed
     // core, then fills ... with JD-ranked master skills"), then the JD-ranked rest. Array sort is stable, so each part
     // keeps its own order; when the group is full, the least JD-relevant names are the ones left out.
@@ -326,8 +339,9 @@ export function shapeSkillGroups(tailored: TailoredProfile, master: MasterProfil
     names = fillSkillLines(category, [...names, ...ranked.filter((n) => !names.includes(n))], max, lines);
     // The seated skills, back from names (unique, so a name names one skill).
     const seatedSkills = names.map((n) => unique.find((s) => s.name === n)!);
-    // DISPLAY order (2026-11-18 21:47): JD tier, then core position, then the model's picks, then master order.
-    seatedSkills.sort((a, b) => weightOf(b) - weightOf(a) || (coreRank.get(a.id) ?? Infinity) - (coreRank.get(b.id) ?? Infinity) || Number(picked.has(b.id)) - Number(picked.has(a.id)) || (masterIndex.get(a.id) ?? 0) - (masterIndex.get(b.id) ?? 0));
+    // DISPLAY order (2026-11-18 21:47): JD tier, then core position, then Skill_Ranking tier (P1 before P2), then the
+    // model's picks, then master order.
+    seatedSkills.sort((a, b) => weightOf(b) - weightOf(a) || (coreRank.get(a.id) ?? Infinity) - (coreRank.get(b.id) ?? Infinity) || prio(a) - prio(b) || Number(picked.has(b.id)) - Number(picked.has(a.id)) || (masterIndex.get(a.id) ?? 0) - (masterIndex.get(b.id) ?? 0));
     // Appended in page order.
     chosen.push(...seatedSkills.map((s) => s.id));
   }

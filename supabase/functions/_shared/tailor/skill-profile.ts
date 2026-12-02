@@ -10,14 +10,16 @@
  * A CODE FILE, NOT A system_settings COLUMN: no migration, versioned with the engine that reads it, reviewed in a diff.
  * The weekly learning loop (§6) proposes edits to THIS file for Teja to accept.
  *
- * TRUTH: every name below is a spelling from the master (v47, 2026-11-18). A core name the master does not hold is
- * simply skipped by the engine (it matches no master skill), so this file can never add a skill the owner lacks:
- * the master stays the only source (repo rule "master-only content").
+ * TRUTH: every name below is a spelling from the master (v52, 2026-11-24). A name the master does not hold is simply
+ * skipped by the engine (it matches no master skill), so this file can never add a skill the owner lacks: the master
+ * stays the only source (repo rule "master-only content").
  *
- * HOW THE VALUES WERE CHOSEN (keep7 eval data, 2026-11-18, read-only; re-derive with §9's queries): a core skill is one
- * present in >= ~60% of Teja's own chat-edited resumes (64 rows) that carry the group, cross-checked against the 33
- * retailor5 ideals. Where the two disagreed (RAG Pipelines / Prompt Engineering: 96% / 93% on Teja's own resumes,
- * absent from the agent-built ideals) Teja's own edits win, because they are his choices and the ideals are not.
+ * WHERE THE VALUES COME FROM (Teja, 2026-11-24 23:55, jobhuntt `Skill_Ranking.md`; replaces the 2026-11-18 keep7
+ * derivation): Teja ranked every master skill by hand. `core` = his "Keep" list for the group, in his order; `priority1`
+ * / `priority2` = "Rarely, priority 1/2" (fill the line's remaining room, P1 before P2); `jdOnly` = "Only if the JD asks"
+ * (eligible only when the posting names it); `never` = "Remove" plus the rulings made elsewhere. The tier lists are
+ * global and keyed by NAME, not by category, because the master files some skills under another heading than the
+ * ranking does (R sits in master "Data Science", Linux in "Tools").
  */
 
 /** One display group's preferences. The group IS the master category of the same name (the renderer groups by it). */
@@ -27,8 +29,8 @@ export interface SkillGroupPreference {
   // Skills that ship on every resume with this group, in this order of preference, before any JD fill.
   readonly core: readonly string[];
   // The fewest skills the group shows when the master holds that many. The engine floor SKILLS_PER_GROUP_MIN (6, Teja
-  // 2026-11-24 14:55) applies on top, so a row min only matters above 6 (the AI row's 5 is Teja's 2026-11-10 ruling, kept
-  // as the record of that rule; the engine's 6 now exceeds it).
+  // 2026-11-24 14:55) applies on top, so a row min only matters above 6. Live rows set it to their Keep count (keepRow),
+  // so a group with 7+ Keep skills still seats them all; the two-line limit can still trim the last ones (AI).
   readonly min: number;
   // The most skills the group shows. Since Teja 2026-11-24 14:55 ("min 6, then fill the line") the live rows set no count:
   // the printed line is the limit. A finite max is for a deliberately small group (tests pin the rule with one).
@@ -47,52 +49,71 @@ export interface SkillProfile {
   readonly twins: readonly (readonly string[])[];
   // Extra phrases a JD may use for a master skill ("Data Structures" for DSA); matched word-bounded, case-insensitive.
   readonly aliases: Readonly<Record<string, readonly string[]>>;
+  // Skill_Ranking "priority 1": fills a group's remaining line room first. Optional so test profiles that pin other rules
+  // compile unchanged (absent = no tier, the old behaviour).
+  readonly priority1?: readonly string[];
+  // Skill_Ranking "priority 2": fills only after every priority-1 name of the group was tried. Optional, as above.
+  readonly priority2?: readonly string[];
+  // Skill_Ranking "Only if the JD asks": a master skill here ships only when the posting names it (aliases count).
+  // Optional, as above.
+  readonly jdOnly?: readonly string[];
 }
 
 // No count cap for any live row since Teja 2026-11-24 14:55 ("fill the line"): the line is the limit. Infinity, not a
 // number, so every reader's min(max, ...) means "no cap" with no second code path. Was 10 (2026-11-21), 7 (2026-11-12).
 const MAX = Number.POSITIVE_INFINITY;
-// The ordinary floor: 6 since Teja 2026-11-24 14:55 ("min 6"; was 4, the 11-11 "4-6 per group"). Equal to the engine's
-// SKILLS_PER_GROUP_MIN, which also covers a group with no row; fewer only when the master holds fewer.
-const MIN = 6;
+
+/** Builds a row whose floor is its Keep count, so the engine's floor seats every Keep skill the line can hold. */
+function keepRow(category: string, core: readonly string[], order: number): SkillGroupPreference {
+  // min = Keep count: Skill_Ranking says "every Keep skill"; the engine's floor (max(6, min)) then seats all of them.
+  return { category, core, min: core.length, max: MAX, order };
+}
 
 /** The live profile. Edit THIS (never the engine) to change which skills ship. */
 export const SKILL_PROFILE: SkillProfile = {
+  // Keep lists in Skill_Ranking order; `order` is unchanged (the median group order on Teja's resumes, a seat tie-break).
   groups: [
-    // Languages: JavaScript 97%, Python 95%, TypeScript 90%, SQL 87% of Teja's resumes with the group.
-    { category: "Languages", core: ["JavaScript", "Python", "TypeScript", "SQL"], min: MIN, max: MAX, order: 1 },
-    // Frameworks: FastAPI 100%, Node.js 100%, React.js 93%.
-    { category: "Frameworks", core: ["Node.js", "FastAPI", "React.js"], min: MIN, max: MAX, order: 2 },
-    // Backend Engineering: REST APIs 95%, Rate Limiting 92%, Idempotency 77%, Caching 69%.
-    { category: "Backend Engineering", core: ["REST APIs", "Rate Limiting", "Idempotency", "Caching"], min: MIN, max: MAX, order: 3 },
-    // DevOps & Cloud: Docker 98%, AWS 90%, Google Cloud Platform 88%, CI/CD & GitHub Actions 88%.
-    { category: "DevOps & Cloud", core: ["Docker", "AWS", "Google Cloud Platform", "CI/CD & GitHub Actions"], min: MIN, max: MAX, order: 4 },
-    // Databases: PostgreSQL 100%, Redis 95%, MySQL 65%. pgvector (73%) is NOT core: Teja also removed it twice (ask him).
-    { category: "Databases", core: ["PostgreSQL", "Redis", "MySQL"], min: MIN, max: MAX, order: 5 },
-    // AI: RAG Pipelines 96%, AI Agents & Workflows 95%, Prompt Engineering 93%, Context Engineering 65%. Floor 5 (2026-11-10).
-    { category: "AI", core: ["AI Agents & Workflows", "RAG Pipelines", "Prompt Engineering", "Context Engineering"], min: 5, max: MAX, order: 6 },
-    // Tools: Git 100%, GitHub 100%, Postman 94%, Cursor 78%, Claude Code 61% (Swagger/OpenAPI 88% fills next by master order).
-    { category: "Tools", core: ["Git", "GitHub", "Postman", "Cursor", "Claude Code"], min: MIN, max: MAX, order: 7 },
-    // CS Fundamentals: all five 86-100% on Teja's resumes.
-    // Both spellings: master v53 (S42b, Teja 2026-11-24 13:38) renames OS/CN; a core name the master lacks matches
-    // nothing (tailorer.ts core lookup), so listing both is safe on v52 and v53 and survives the deploy-before-SQL gap.
-    { category: "CS Fundamentals", core: ["System Design (LLD/HLD)", "DSA", "OOP", "Operating Systems", "Operating Systems (OS)", "Computer Networks", "Computer Networks (CN)"], min: MIN, max: MAX, order: 8 },
-    // Testing & Quality: Code review 85%, pytest 81%; Unit Testing is the kept twin of "Testing".
-    { category: "Testing & Quality", core: ["Code review", "Unit Testing", "pytest"], min: MIN, max: MAX, order: 9 },
-    // Machine Learning: no stable core; JD fill only.
-    { category: "Machine Learning", core: [], min: MIN, max: MAX, order: 10 },
-    // Data Science: no stable core; JD fill only.
-    { category: "Data Science", core: [], min: MIN, max: MAX, order: 11 },
+    // Languages Keep (Teja 2026-11-24 23:55; TypeScript moved to priority 1).
+    keepRow("Languages", ["Python", "Python Scripting", "SQL", "JavaScript", "HTML", "CSS"], 1),
+    // Frameworks Keep.
+    keepRow("Frameworks", ["React.js", "Node.js", "Express.js", "FastAPI"], 2),
+    // Backend Engineering Keep (Caching moved to priority 2).
+    keepRow("Backend Engineering", ["REST APIs", "Rate Limiting", "Idempotency", "Technical Documentation"], 3),
+    // DevOps & Cloud Keep (AWS moved to priority 1).
+    keepRow("DevOps & Cloud", ["Docker", "CI/CD & GitHub Actions", "Google Cloud Platform", "Monitoring"], 4),
+    // Databases Keep (Redis moved to priority 2).
+    keepRow("Databases", ["PostgreSQL", "MySQL", "Supabase", "DBMS"], 5),
+    // AI Keep: 11 names, but only ~9 fit the group's two printed lines (SKILL_GROUP_MAX_LINES). The engine's line fill
+    // skips a name that would add a third line, so the trimmed ones are the long names at the END of this order (today
+    // Token Cost Optimization, Harness Engineering); a JD-named Keep is tried first (tailorer.ts), so it is never the one cut.
+    keepRow("AI", ["AI Agents & Workflows", "Multi-Agent Systems", "RAG Pipelines", "Prompt Engineering", "Context Engineering", "MCP Integrations", "LLM/SLM API Integration", "Prompt Builders", "Context Builders", "Token Cost Optimization", "Harness Engineering"], 6),
+    // Tools Keep (YAML Flows is Keep now, so it left the never-list).
+    keepRow("Tools", ["Git", "GitHub", "Postman", "Swagger/OpenAPI", "Cursor", "Claude Code", "Jira", "YAML Flows"], 7),
+    // CS Fundamentals Keep (OS / CN moved to priority 1, both spellings there).
+    keepRow("CS Fundamentals", ["DSA", "OOP", "System Design (LLD/HLD)"], 8),
+    // Testing & Quality Keep (pytest moved to priority 1). Debugging & Troubleshooting is absent from master v52, so it
+    // matches nothing until the master holds it.
+    keepRow("Testing & Quality", ["Testing", "Unit Testing", "Integration Testing", "API Testing", "Playwright Testing", "Code review", "Debugging & Troubleshooting"], 9),
+    // Machine Learning Keep (the group had no core before the ranking).
+    keepRow("Machine Learning", ["Machine learning", "Scikit-learn", "Ensemble Learning", "Feature Engineering", "SHAP"], 10),
+    // Data Science Keep (the group had no core before the ranking).
+    keepRow("Data Science", ["EDA", "Data Cleaning", "Data Visualization", "Matplotlib", "Seaborn", "Jupyter", "Google Colab", "Kaggle", "SQL Analytics", "Power BI", "Tableau"], 11),
   ],
-  // Removed by Teja's own ops AND absent from every resume he finished (keep7: Agile 11 removals, Slack 3, Vector
-  // Search 3, .NET 2). VS Code and pgvector were removed too but stay on most of his finished resumes, so they are NOT
-  // here: that conflict is Teja's to rule on. "LLM Applications" (retired in v47) is a TWIN below, not a never: on an
-  // older master that holds only it, it is still the owner's own real skill.
-  never: ["Agile", "Slack", "Vector Search", ".NET", "Process Automation", "YAML Flows"],
-  // Teja 2026-11-16: "we have 2 testings in skills, remove one" (kept Unit Testing); the long Debugging form is the
-  // one on 16 of 17 resumes; LLM/SLM API Integration replaced LLM Applications in v47.
+  // Skill_Ranking "priority 1", all groups. OS / CN carry both spellings: master v53 (S42b, Teja 2026-11-24 13:38) renames
+  // them, and a name the master lacks matches nothing, so both are safe on v52 and v53.
+  priority1: ["TypeScript", "R", "LangChain", "Tool Calling", "Guardrails", "System Prompts", "Prompt Injection Protection", "Prompt Caching", "Pandas", "NumPy", "TensorFlow", "Excel", "MongoDB", "Observability", "AWS", "Microsoft Azure", "pytest", "Operating Systems", "Operating Systems (OS)", "Computer Networks", "Computer Networks (CN)"],
+  // Skill_Ranking "priority 2", all groups.
+  priority2: ["Java", "Vector Search", "Quantization", "XGBoost", "LightGBM", "Gradient Boosting", "Redis", "pgvector", "Caching", "JUnit"],
+  // Skill_Ranking "Only if the JD asks". C# and Context Validation: Teja 2026-12-02 (Context Validation: the ranking wins
+  // over the s42 delete). Agile was never-listed before; the ranking moves it here.
+  jdOnly: ["C", "C#", "Spring Boot", "Spring", "gRPC", "Claude API (Anthropic API)", "SKILL.md / Claude skills & plugins", "Context Validation", "Probability & Statistics (COSM)", "Discrete Mathematics", "Microservices", "Spark", "Kubernetes", "Linux", "Maven", "Agile", "Android Development"],
+  // Skills that never ship. Slack, .NET, Process Automation: Teja's removals (keep7). Spring Data JPA, Hibernate, Flyway,
+  // Spring Security, Tooclarity: never (Skill_Ranking "Remove"); Next.js, Angular: off until Teja confirms. YAML Flows and
+  // Vector Search left this list (Keep / priority 2 now); Agile went to jdOnly.
+  never: ["Slack", ".NET", "Process Automation", "Spring Data JPA", "Hibernate", "Flyway", "Spring Security", "Tooclarity", "Next.js", "Angular"],
+  // The long Debugging form is the one on 16 of 17 resumes; LLM/SLM API Integration replaced LLM Applications in v47.
+  // ["Unit Testing", "Testing"] was dropped (Teja 2026-11-24 23:55): both are Keep, so neither is a twin to hide.
   twins: [
-    ["Unit Testing", "Testing"],
     ["Debugging & Troubleshooting", "Debugging"],
     ["LLM/SLM API Integration", "LLM Applications"],
   ],
