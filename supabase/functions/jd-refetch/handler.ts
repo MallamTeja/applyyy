@@ -2,7 +2,7 @@
 // and the database through the seams below, and runs Deno.serve on import, so it cannot be tested).
 //
 // WHY THIS EXISTS (S8, 2026-11-21). Teja, 2026-11-21 14:41 IST (quoted from the orchestrator handoff
-// docs/handoff/2026-11-21-1455-orchestrator-handoff.md:55): "no-description jobs: Playwright confirm +
+// of 2026-11-21 14:55, since deleted; git history keeps it): "no-description jobs: Playwright confirm +
 // read JD + tailor straight into the approval queue, on a cron." It is newer than, and written for exactly
 // these rows, the 2026-11-18 21:45 ruling that scouted rows stop at Ready to tailor; that rule still holds
 // for every OTHER scouted row (the orch's S8 ruling, 2026-11-21 ~18:40).
