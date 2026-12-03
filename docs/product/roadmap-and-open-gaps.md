@@ -3,7 +3,7 @@
 _Rewritten lean 2026-11-21._ This page keeps only what does not rot: the stages, the query that proves each
 one, and the open gaps that were re-checked in code. It holds no to-do list and no progress number.
 
-- **Live work list:** [`docs/handoff/2026-11-12-1305-pending-tasks.md`](../handoff/2026-11-12-1305-pending-tasks.md)
+- **Live work list:** [`docs/handoff/2026-12-03-pending-tasks.md`](../handoff/2026-12-03-pending-tasks.md)
   (sequenced plan at the top).
 - **Resume point:** the newest `docs/handoff/*orchestrator-handoff.md` (`ls docs/handoff | tail`).
 

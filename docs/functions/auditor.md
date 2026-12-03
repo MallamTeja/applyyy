@@ -1,6 +1,7 @@
 # `auditor` edge function
 
-_Written 2026-12-03 against origin/main `515985a1`. Code wins over this page._
+_Written 2026-12-03 against origin/main `515985a1`; updated for `73c0916b` (`9b70fc9f`, detector r7 stems).
+Code wins over this page._
 
 ## What it does
 
@@ -17,7 +18,7 @@ A second mode, `?mode=regate_queue`, re-gates the approval queue itself (see bel
 
 ## Where the code lives
 
-| What | Where (snapshot `515985a1`) |
+| What | Where (snapshot `73c0916b`) |
 |---|---|
 | HTTP entry | `supabase/functions/auditor/index.ts:118` |
 | Caller auth, app-user sign-in | `supabase/functions/auditor/index.ts:128` |
@@ -29,7 +30,7 @@ A second mode, `?mode=regate_queue`, re-gates the approval queue itself (see bel
 | Already applied | `supabase/functions/auditor/pregate.ts:182` |
 | Content rules | `supabase/functions/auditor/pregate.ts:248` |
 | Master facts (identity, dates, roles, headline) | `supabase/functions/auditor/master-facts.ts:41` |
-| Detector | `supabase/functions/_shared/audit/detector.ts:437` (`detectAuditFindings`) |
+| Detector | `supabase/functions/_shared/audit/detector.ts:456` (`detectAuditFindings`) |
 | Verdict | `supabase/functions/_shared/audit/audit.ts:61-64` |
 
 Request: `POST /functions/v1/auditor` with the caller's JWT. `?application_id=<uuid>` (`index.ts:150`),
@@ -56,29 +57,37 @@ Why `failed` and not `dropped_filter` for a pre-gate drop: `pregate.ts:9-13`. A 
 
 ## The detector (grounding)
 
-`detectAuditFindings` (`detector.ts:437`) compares the stored resume with the **pinned** master, never with the
-resume's own copy of the master text (`:652`). Finding kinds:
+`detectAuditFindings` (`detector.ts:456`) compares the stored resume with the **pinned** master, never with the
+resume's own copy of the master text (`:671`). Finding kinds:
 
-- `unresolved_ref`: a skill, entry or bullet id the pin does not hold (`:514-529`, `:577`, `:610`).
-- `misattributed_bullet`: a bullet under the wrong parent (`:628-650`).
+- `unresolved_ref`: a skill, entry or bullet id the pin does not hold (`:533-548`, `:596`, `:629`).
+- `misattributed_bullet`: a bullet under the wrong parent (`:647-669`).
 - `unfaithful_rewording`:
-  - a skill renamed (0.9, `:535-551`);
-  - a bullet number not in the master (0.95, `:705-721`);
-  - a bullet word not in the master text, master skills or `ALLOWED_RHETORICAL_WORDS` (0.85, `:727-748`; list `:68`);
-  - a skill printed under an entry whose master bullets never mention it (0.9, `:750-775`; Teja 2026-11-07
-    "flag it for review", `:456`).
-- `jd_keyword_dropped`: a posting keyword the master bullet has and the tailored bullet lost (1.0, `:777-801`;
+  - a skill renamed (0.9, `:554-570`);
+  - a bullet number not in the master (0.95, `:724-740`);
+  - a bullet word not in the master text, master skills or `ALLOWED_RHETORICAL_WORDS` (0.85, `:746-767`; list `:68`);
+  - a skill printed under an entry whose master bullets never mention it (0.9, `:769-794`; Teja 2026-11-07
+    "flag it for review", `:475`).
+- `jd_keyword_dropped`: a posting keyword the master bullet has and the tailored bullet lost (1.0, `:796-820`;
   Teja ruling A 2026-11-07).
-- `summary_unsupported`: no refs, a bad ref, a summary number not in a cited node (D4, Teja 2026-11-07, `:874`),
-  summary prose not grounded in citable master text (S34, `:923-963`; `SUMMARY_FRAMING_WORDS` exempt, `:104`),
-  or a summary skill term the master never states (`:968-1003`).
+- `summary_unsupported`: no refs, a bad ref, a summary number not in a cited node (D4, Teja 2026-11-07, `:893`),
+  summary prose not grounded in citable master text (S34, `:942-982`; `SUMMARY_FRAMING_WORDS` exempt, `:104`),
+  or a summary skill term the master never states (`:987-1040`).
 
 **Grounding since `05585479` (2026-11-24):**
 - A bullet's `tailor_refs` `sources` add sibling master bullets under the same master parent to its grounding
-  text (S43, `:464-499`, `:655-695`). An unknown source id is `unresolved_ref`.
+  text (S43, `:483-518`, `:674-714`). An unknown source id is `unresolved_ref`.
 - The summary is grounded against all citable master text (S34).
 - Words are matched with light stemming (`stemToken`, `:158`; `IRREGULAR_VERB_BASE`, `:130`), never synonyms
   (`:151-152`).
+
+**Summary skill terms by stem (`9b70fc9f`, detector false-positive r7):** a summary skill term grounds on an
+inflection the master states only when it is one plain word in the closed list `STEMMABLE_SUMMARY_TERMS`
+(`debugging`, `monitoring`, `testing`, `caching`; `:445`). So "Debugging" grounds on a master "debugged"
+(`:1004-1022`). Every other term, including tech names that are English words ("React"/"Reacted", "Spark", "Helm"),
+stays exact-match. Bullet tags never vouch. `stemToken` also strips `-ment` from a 5+ letter base, so
+"development" meets "Developed" (`:205`). A new process word is added to the list on purpose, with the live row that
+needed it.
 
 There is no severity field, only `confidence`. **Verdict:** zero findings means `audit_clean`; any finding means
 `audit_flagged` (`audit.ts:61-64`). Both go to `awaiting_approval`. In the approval queue, flagged rows are
@@ -136,6 +145,8 @@ Env: `SUPABASE_URL`, `SUPABASE_ANON_KEY`, `APPLYY_APP_USER_EMAIL`, `APPLYY_APP_U
 | Status move fails after findings were written | Row stays at `audit_*`; the next run retries only that hop (`resumed_after_stranding`) | `index.ts:403-423` |
 | Regate: row changed since read | Both writes are `updated_at`-guarded; a stale row is skipped | `index.ts:248-268`, `regate-queue.ts:230-238` |
 | Two runs audit the same row | The second status move is refused by the transition guard (row no longer `tailored`) | `20260909234900_status_transition_guard.sql` |
+| Summary says "Debugging", master bullet says "debugged" | Grounded by stem (closed list); not flagged | `_shared/audit/detector.ts:445`, `:1004-1022` |
+| Summary names a tech word that is also English ("React") and the master only has "Reacted" | Still flagged: stems never ground tech names | `_shared/audit/detector.ts:1015-1018` |
 | Upstream 429/5xx | Not applicable: no external call | — |
 | Run with rows, none moved, some failed | Run row `failed` | `index.ts:686` |
 
@@ -152,6 +163,7 @@ select started_at, status, rows_in, rows_out, error_count from agent_runs where 
 
 `audit_findings` is the findings array (`index.ts:599`).
 
-Detector grounding (`05585479`, 2026-11-24): on main; check the deployed `updated_at` with MCP `list_edge_functions`.
+Detector grounding (`05585479`, 2026-11-24) and the r7 stem list (`9b70fc9f`, 2026-12-03): on main; deploy pending
+(D1) as of 2026-12-03 (r7 also needs `resume-assist` deployed). Check the deployed `updated_at` with MCP `list_edge_functions`.
 
 Tests (repo root): `node --test "supabase/functions/auditor/*.test.ts" "supabase/functions/_shared/audit/*.test.ts"`.

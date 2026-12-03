@@ -244,7 +244,7 @@ kit. His answers there go into the answer bank, so next time the bot can answer 
 - Teja ruled 2026-11-07 (23:02 IST): his own hand-applying is not a task. Never list it as a to-do.
 
 Since `2936e8c` (2026-11-08): the kit is rebuilt right after an answer is saved (`dispatch-apply` with `kit_only`).
-Live work: [docs/handoff/2026-11-12-1305-pending-tasks.md](../handoff/2026-11-12-1305-pending-tasks.md).
+Live work: [docs/handoff/2026-12-03-pending-tasks.md](../handoff/2026-12-03-pending-tasks.md).
 
 ### 4.7 Screen hard, but keep a human escape hatch
 

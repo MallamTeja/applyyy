@@ -1,6 +1,7 @@
 # `docs/ui/`: the applyy console's interface docs
 
-_Index rewritten 2026-12-03 against `origin/main` `515985a1`._
+_Index rewritten 2026-12-03 against `origin/main` `515985a1`; audit status updated for `73c0916b` (`0a493988`, S23
+accessibility). Web changes are live on the next Vercel deploy of `main`._
 
 This folder holds the UI rules and records for the web console (`apps/web`). For what each page does, read
 [docs/features/web-app.md](../features/web-app.md).
@@ -44,14 +45,23 @@ exist in the old source. Page code is in `/assets/<Page>-<hash>.js`, not `index-
 entry imports. The worked command is in
 [web-app.md, "Is prod web current?"](../features/web-app.md#is-prod-web-current).
 
-## Audit findings still open at `515985a1`
+## Audit findings: status at `73c0916b`
 
-Re-checked for this index:
-- **C6:** every toast, errors included, closes after 3.2 s (`apps/web/src/app/Toast.tsx:35`).
-- **C4:** Watchlist "Remove" (`apps/web/src/features/settings/WatchlistPage.tsx:486`) and Blocklist "Unblock" delete with no confirm.
-- **A3:** the job description opens only by a mouse click on a bare `<div>` with no role or `tabIndex` (`apps/web/src/features/discovery/DiscoveredJobsPage.tsx:1232-1235`).
-- **A5:** `role="dialog"` sits on the JD modal's backdrop, not the modal (`DiscoveredJobsPage.tsx:1365-1369`).
-- **L3:** `.button--disabled` is used (`apps/web/src/features/referral/ReferralOutreachPage.tsx:335`) but no stylesheet defines it.
+Still open:
+- **C4 (half):** Blocklist "Unblock" deletes with no confirm (`apps/web/src/features/settings/BlocklistPage.tsx:245-251`).
+
+Closed by `0a493988` (S23 accessibility, 2026-12-03):
+- **C6:** error toasts stay until closed; success and info still close after 3.2 s (`autoDismissMs`, `apps/web/src/app/Toast.tsx:26`).
+- **C4 (half):** Watchlist "Remove" now asks first with `InlineConfirm` (`apps/web/src/features/settings/WatchlistPage.tsx:474-504`).
+- **A3:** the job card opens the JD by keyboard: `role="button"`, `tabIndex={0}`, Enter/Space (`apps/web/src/features/discovery/DiscoveredJobsPage.tsx:1255`).
+- **A4:** the discovery modal is a labelled `role="dialog"`; Escape closes it only when no scan runs (`apps/web/src/features/pipeline/DiscoveryModal.tsx:151`, `:198`).
+- **A5:** `role="dialog"` moved from the JD backdrop to the panel, named by the job title; Escape closes it (`apps/web/src/features/discovery/DiscoveredJobsPage.tsx:1406-1410`, `:607`).
+- **A7:** Answer bank Yes/No use `aria-pressed` plus a visible check mark, not colour alone (`apps/web/src/features/settings/BoolToggle.tsx:24-45`).
+- **A14:** a "Skip to content" link is the first Tab stop (`apps/web/src/app/AppShell.tsx:242`, target `:380`).
+- **Focus rings** on every focusable element, `[tabindex]` included (`apps/web/src/styles/base.css:99`).
+- **L3:** the undefined `.button--disabled` class is gone; the button uses `disabled` (`apps/web/src/features/referral/ReferralOutreachPage.tsx:335`).
+
+Guards: `apps/web/test/s23Static.test.ts`, `s23Css.test.ts`, `s23A11yE2e.test.ts`.
 
 Every other finding: check it against the tree before you pick it.
 

@@ -224,4 +224,4 @@ worker's screenshot), manual-control coverage, and the Gemini key pool.
 - [docs/features/web-app.md](../features/web-app.md)
 - [docs/ops/ci-and-workflows.md](../ops/ci-and-workflows.md)
 - [docs/setup/gmail-tracker-apps-script.md](../setup/gmail-tracker-apps-script.md)
-- The newest `docs/handoff/*orchestrator-handoff.md` (`ls docs/handoff | tail`) and [docs/handoff/2026-11-12-1305-pending-tasks.md](../handoff/2026-11-12-1305-pending-tasks.md)
+- The newest `docs/handoff/*orchestrator-handoff.md` (`ls docs/handoff | tail`) and [docs/handoff/2026-12-03-pending-tasks.md](../handoff/2026-12-03-pending-tasks.md)

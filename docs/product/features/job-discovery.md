@@ -1,6 +1,6 @@
 # Job discovery
 
-Current state from `origin/main` 515985a1 (2026-12-03). Line numbers point at that commit.
+Current state from `origin/main` 73c0916b (2026-12-03). Line numbers point at that commit.
 
 ## What it is
 
@@ -101,10 +101,13 @@ Per board, both:
 1. Read every page through the robots-gated transport (policy `scouting`), or fail the board.
    One request pacer spaces Workday/iCIMS requests (`_shared/http/request-pacer.ts`).
 2. Refuse a board that names a different company, or that suddenly reads empty after having jobs.
-3. Store new jobs (insert-only; `first_seen_at` is write-once) and refresh re-sighted ones.
+3. Store new jobs (insert-only; `first_seen_at` is write-once) and refresh re-sighted ones. Both scouts run ONE
+   shared loop, `persistJobBatch` (`supabase/functions/_shared/scout/persist-jobs.ts:75`; since `e858d348`, D5), so a
+   fix lands once. The worker re-exports it from `worker/src/scout/persist-jobs.ts:24`. Edge side: on main, deploy
+   pending (D1) as of 2026-12-03.
 4. **Screen at insert** with `planScreenedApplications`
    (`_shared/screen/screen-batch.ts:244`; worker call `worker/src/cli/scout.ts:468`; edge call
-   `scout-ats/index.ts:1068`). The `applications` row is born at `passed_filters` or
+   `scout-ats/index.ts:1010`). The `applications` row is born at `passed_filters` or
    `dropped_filter` with a `drop_reason`. Only when the screener context cannot load is it born
    at `discovered`, and the run reports `screener_not_run`. Every rule and drop code:
    [screener](../../functions/screener.md), [Screening](screening.md).
@@ -178,7 +181,7 @@ Per-function detail: [scout-ats](../../functions/scout-ats.md#edge-cases-and-fai
 [Robots gate](../../robots/robots-gate.md#edge-cases-and-failure-modes). The worker paths:
 
 **Missing or malformed data**
-- Screener context fails to load: rows are born at `discovered`, never as passes (`supabase/functions/scout-ats/index.ts:769`; the worker shares `planScreenedApplications`, `worker/src/cli/scout.ts:468`).
+- Screener context fails to load: rows are born at `discovered`, never as passes (`supabase/functions/scout-ats/index.ts:772`; the worker shares `planScreenedApplications`, `worker/src/cli/scout.ts:468`).
 - Worker kill switch unreadable: the run is `failed`, not `skipped` (`worker/src/cli/scout.ts:167`).
 - Remote feed non-2xx or unparseable JSON: the feed fails by status, never "no jobs" (`worker/src/cli/scout-remote.ts:36`).
 - Remote ATS-twin lookup fails: nothing is dropped; keeping a duplicate beats losing a job (`worker/src/scout/remote-run.ts:14`).
@@ -188,13 +191,14 @@ Per-function detail: [scout-ats](../../functions/scout-ats.md#edge-cases-and-fai
 - Remote feed GET: 60 s timeout, then a failed feed (`worker/src/cli/scout-remote.ts:34`).
 
 **403 / 429 / 5xx from upstream**
-- robots.txt 429/5xx: the worker skips the board without a failure count (`worker/src/scout/board-pages.ts:218`), as scout-ats does (`supabase/functions/scout-ats/index.ts:1228`).
+- robots.txt 429/5xx: the worker skips the board without a failure count (`worker/src/scout/board-pages.ts:218`), as scout-ats does (`supabase/functions/scout-ats/index.ts:1168`).
 - Board 403/429/5xx: a counted failure with `failureMark` (`supabase/functions/_shared/ats/registry.ts:243`).
 - Remote feeds: any non-2xx is a failed feed, no retry (`worker/src/cli/scout-remote.ts:36`).
 
 **Duplicate row or request**
-- One job per user and fingerprint, enforced by the DB (`supabase/migrations/20260909234700_core_tables.sql:272`). Worker batches are deduped first (`worker/src/scout/persist-jobs.ts:56`) and inserted with `ignoreDuplicates` (`:133`).
-- Overlapping cron runs are queued by workflow concurrency groups (`.github/workflows/scout.yml:55`, `.github/workflows/scout-remote.yml:49`). A cron scout and a dashboard Scan at the same time have no shared lock. Not handled beyond the conflict rules (checked `supabase/functions/scout-ats/index.ts:574`).
+- One job per user and fingerprint, enforced by the DB (`supabase/migrations/20260909234700_core_tables.sql:272`). Worker batches are deduped first (`worker/src/scout/persist-jobs.ts:31`), scout-ats batches too (`supabase/functions/scout-ats/index.ts:955`); both insert through the shared loop with `ignoreDuplicates` (`supabase/functions/_shared/scout/persist-jobs.ts:129`).
+- A failed jobs write: the shared loop finishes its other groups, then returns every error; the board counts failed and no `applications` rows are inserted for that batch (`supabase/functions/_shared/scout/persist-jobs.ts:133`, `supabase/functions/scout-ats/index.ts:984`).
+- Overlapping cron runs are queued by workflow concurrency groups (`.github/workflows/scout.yml:55`, `.github/workflows/scout-remote.yml:49`). A cron scout and a dashboard Scan at the same time have no shared lock. Not handled beyond the conflict rules (checked `supabase/functions/scout-ats/index.ts:577`).
 - Same job on a feed and on its ATS board: the feed copy is queued `dropped_filter`, `duplicate_of_ats:<id>` (`worker/src/scout/remote-run.ts:12`).
 
 ## How to check it live
@@ -224,8 +228,6 @@ gh run list --workflow=scout-ats-daily.yml --limit 3
 - **Remote feeds skip robots.** `worker/src/cli/scout-remote.ts:34` is a plain `fetch` with no
   robots gate. The comment says RemoteOK's robots allows it; Jobicy and Arbeitnow are not covered
   by any check.
-- **Stale header comment.** `scout-ats/index.ts:1` still says it polls SmartRecruiters and creates
-  rows at `discovered`.
 - **Lever has no identity field**, so the identity guard cannot protect Lever boards.
 - **Workable adapter is unreachable code.** Wire it or delete it.
 - **Workday and SmartRecruiters jobs cannot be bot-applied.** Workday is discovery only; SR pages

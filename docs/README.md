@@ -22,7 +22,7 @@ Regenerate the list of docs this page must cover:
 | [SYSTEM_ARCHITECTURE.md](SYSTEM_ARCHITECTURE.md) | The current architecture: components, agents, status graph, security, deploys, known gaps |
 | [product/README.md](product/README.md) | The product: vision, user journey, features, rulings, glossary |
 | [technical/README.md](technical/README.md) | Technical sub-index: AI/LLM, deploys, local dev and testing, security model |
-| [handoff/2026-11-12-1305-pending-tasks.md](handoff/2026-11-12-1305-pending-tasks.md) | The live pending list (sequenced plan at the top). The newest orchestrator handoff is the newest `docs/handoff/*orchestrator-handoff.md` (`ls docs/handoff \| sort \| tail`) |
+| [handoff/2026-12-03-pending-tasks.md](handoff/2026-12-03-pending-tasks.md) | The live pending list: open tasks with evidence, then Teja's questions with a recommendation each. The newest orchestrator handoff is the newest `docs/handoff/*orchestrator-handoff.md` (`ls docs/handoff \| sort \| tail`) |
 
 ## Living reference docs
 

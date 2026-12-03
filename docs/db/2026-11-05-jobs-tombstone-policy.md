@@ -26,13 +26,13 @@ non-dropped rows).
   - The weekly schedule runs it as the app user (RLS scopes it to that user).
 
 **Why the guard is a DB trigger and not `_shared/screen/upsert-plan.ts`:** the planner is pure and cannot
-see stored state. Three writers in three files re-send the payload:
+see stored state. Every writer re-sends the payload:
 
-- `scout-ats/index.ts:558-568`
-- `worker/src/scout/persist-jobs.ts:151-159`
+- `supabase/functions/_shared/scout/persist-jobs.ts:149-157`: the re-sighting refresh both ATS scouts (scout-ats and
+  the worker cron scout) share since `e858d348` (2026-12-03); before, each scout had its own copy.
 - `job-link-intake/index.ts:140`
 
-One trigger covers all three, and any future writer, without editing any of them.
+One trigger covers them all, and any future writer, without editing any of them.
 
 **Grace window N = 7 days**, measured on 2026-11-05 19:35 IST:
 

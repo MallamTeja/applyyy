@@ -26,7 +26,7 @@ Read top to bottom the first time. Each line says what the doc answers.
 | 10 | [features/answer-bank-and-settings.md](features/answer-bank-and-settings.md) | The answer bank, attestation, and the six Settings pages. |
 | 11 | [features/tracking-and-email.md](features/tracking-and-email.md) | After submit: the Gmail tracker, email classes, and the Emails page. |
 | 12 | [decisions-and-rulings.md](decisions-and-rulings.md) | Every dated ruling by Teja, why, and where the code enforces it. |
-| 13 | [roadmap-and-open-gaps.md](roadmap-and-open-gaps.md) | The 7 stages, the query that proves each, and re-checked open gaps. Live work: `docs/handoff/2026-11-12-1305-pending-tasks.md`. |
+| 13 | [roadmap-and-open-gaps.md](roadmap-and-open-gaps.md) | The 7 stages, the query that proves each, and re-checked open gaps. Live work: `docs/handoff/2026-12-03-pending-tasks.md`. |
 | 14 | [glossary.md](glossary.md) | One line per term: statuses, agents, resume, apply and process words. |
 | 15 | [history-timeline.md](history-timeline.md) | How the project grew, phase by phase, with the commits that mark each phase. |
 
@@ -74,7 +74,7 @@ Each one needs your ruling. None of them was decided by the writers.
 27. ANSWERED 2026-11-09 20:41: certifications are never trimmed (at least 5 stay, `PAGE_FIT_FLOORS.minCertifications`). `TRIM_ORDER` in `page-trim.ts` trims bullets only: project bullets over the cap, then the weakest bullet, then project bullets down to the floor.
 28. ANSWERED: "Max 2 projects" is enforced. `PAGE_FIT_FLOORS.maxProjects` is 2 in `page-trim.ts`, and `checkContentRules` in `content-rules.ts` gates the resolved resume.
 29. Should a master resume upload refuse, or only warn, when it carries a different email from the one app email?
-30. SUPERSEDED (re-checked 2026-11-21): the tailor has been redeployed many times since dc8ac5c. Live work is tracked in `docs/handoff/2026-11-12-1305-pending-tasks.md`.
+30. SUPERSEDED (re-checked 2026-11-21): the tailor has been redeployed many times since dc8ac5c. Live work is tracked in `docs/handoff/2026-12-03-pending-tasks.md`.
 
 ### Approval, apply and the Manual lane
 

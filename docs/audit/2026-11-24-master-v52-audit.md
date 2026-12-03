@@ -3,7 +3,7 @@
 Read-only audit of master profile v52 (created 2026-11-24 05:43 UTC), done for Teja's ask "find gaps in master resume, mistakes and other things".
 Method: SELECTs on `master_profiles`, HEAD probes on every link, and `gh` reads. Nothing was written.
 Rulings that were respected, so not flagged: no CGPA, one email, one page, max 2 projects, the blockchain claim kept, AWS on the Java One-on-One variant only.
-Work item: **S42** in `docs/handoff/2026-11-12-1305-pending-tasks.md`. Every master edit is a live write: the orch runs it after Teja OKs the wording.
+Work item: **S42** in `docs/handoff/2026-12-03-pending-tasks.md`. Every master edit is a live write: the orch runs it after Teja OKs the wording.
 
 ## Mistakes (must fix)
 

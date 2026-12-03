@@ -1,6 +1,7 @@
 # Resume tailoring: master, tailor, validator, auditor, chat edits, one page, PDF gate
 
-_Rewritten 2026-12-03 against origin/main `515985a1`. Code wins over this page._
+_Rewritten 2026-12-03 against origin/main `515985a1`; updated for `73c0916b` (`549f82d0` skills + headline,
+`9b70fc9f` detector stems). Code wins over this page._
 
 This page is the feature view: how Teja's one master resume becomes a resume for one job, and what stops it
 from saying anything untrue. The per-function detail (entry points, every check, edge cases, live checks) lives in:
@@ -23,7 +24,7 @@ master resume. Gemini may choose, reorder and reword. It may not add a fact.
 | Part | What it does | Where |
 |---|---|---|
 | Master profile | Teja's full resume as structured JSON; every node has a stable id; each change is a new immutable version | table `master_profiles` |
-| Tailor | Gemini picks master nodes by **ref** for one posting; code shapes skills, applies content rules, sets a held-title headline | `supabase/functions/tailor/`, `supabase/functions/_shared/tailor/` |
+| Tailor | Gemini picks master nodes by **ref** for one posting; code shapes skills, applies content rules, sets the master headline | `supabase/functions/tailor/`, `supabase/functions/_shared/tailor/` |
 | Validator | Resolves every ref against the master version used; refuses the whole resume if one ref lies | `supabase/functions/_shared/tailor/validator.ts:636` |
 | One-page fit | Shrinks type first, then trims bullets down to fixed floors; refuses if the floors do not fit | `packages/resume-template/src/page-fit.ts`, `supabase/functions/_shared/tailor/page-trim.ts` |
 | Auditor | Independent second check against the **pinned** master; re-gates the job; `audit_clean` or `audit_flagged` | `supabase/functions/auditor/`, `supabase/functions/_shared/audit/` |
@@ -48,8 +49,8 @@ Quotes come from code comments; the comment is the cited place.
 | Date | Ruling | Code |
 |---|---|---|
 | 2026-11-07 22:43 | "the tailored resume and the resumes after applying edits need to be in 1 page only, this is rule" | `_shared/tailor/page-trim.ts:3`, `worker/src/render-resume-pdf.ts:116` |
-| 2026-11-07 (D1) | An invented skill ref is dropped and recorded, not fatal | `_shared/tailor/tailorer.ts:670` |
-| 2026-11-07 (A, D4) | A posting keyword the master bullet had and the tailored bullet lost is a finding; summary numbers must be in a cited node | `_shared/audit/detector.ts:777`, `:874` |
+| 2026-11-07 (D1) | An invented skill ref is dropped and recorded, not fatal | `_shared/tailor/tailorer.ts:721` |
+| 2026-11-07 (A, D4) | A posting keyword the master bullet had and the tailored bullet lost is a finding; summary numbers must be in a cited node | `_shared/audit/detector.ts:796`, `:893` |
 | 2026-11-08 15:36 + 15:46 | Content rules: max 2 projects, `proj_applyy` always one, education >= 2, Aczen >= 4 bullets | `_shared/tailor/content-rules.ts:1`, `page-trim.ts:61` |
 | 2026-11-08 16:06 | "every tailored resume prints a summary matched to the role" | `_shared/tailor/content-rules.ts:224` |
 | 2026-11-09 20:41 | ">= 5 certifications and EVERY achievement"; neither is ever trimmed | `_shared/tailor/content-rules.ts:6`, `page-trim.ts:55`, `:67` |
@@ -58,11 +59,13 @@ Quotes come from code comments; the comment is the cited place.
 | 2026-11-18 | Each group ships its profile core first, then JD-ranked master skills | `_shared/tailor/tailorer.ts:173` |
 | 2026-11-21 15:34 | Resume chat: "every edit he prompts in the resume chat is applied and done … NO Apply button"; applied server-side | `_shared/resume-edit/server-plan.ts:3`, `resume-assist/server-apply.ts:3` |
 | 2026-11-21 18:54 | "my ai need to full autonomous able to do most of things except those personal details" | `resume-assist/assist.ts:677` |
-| 2026-11-23 (S32) | A JD must-have the master holds is never dropped | `_shared/tailor/tailorer.ts:273` |
+| 2026-11-23 (S32) | A JD must-have the master holds is never dropped; since 2026-12-03 not even by the 7-group cap (one-line overflow group) | `_shared/tailor/tailorer.ts:304`, `:321` |
 | 2026-11-24 13:42 (S45) | Chat replies were a "very shit reply"; now plain "Done." / "Nothing changed." replies | `_shared/resume-edit/server-plan.ts:268` |
-| 2026-11-24 14:55 (S46) | Headline never shows a role title Teja never held ("Site Reliability Engineer"? "nope") | `_shared/tailor/tailorer.ts:691`, `content-rules.ts:328` |
+| 2026-11-24 14:55 (S46) | Headline never shows a role title Teja never held ("Site Reliability Engineer"? "nope"); the auditor still enforces it for any headline that is not the owner's own | `auditor/master-facts.ts:96-105`, `_shared/tailor/content-rules.ts:359` |
 | 2026-11-24 14:55 | "Skills per group = min 6, then fill the line" | `_shared/tailor/tailorer.ts:178` |
 | 2026-11-24 19:06 | Master headline stays "Full Stack AI Engineer" (memory `applyyy-2026-11-24-salary-and-1906-rulings`) | master data, not code |
+| 2026-12-02 23:40 | "headline = master headline always", whatever the job (code comment); the tailor no longer picks a held title | `_shared/tailor/tailorer.ts:751` |
+| 2026-12-03 | JD-named skills are seated first, before unnamed Keep skills ("Teja's Skill_Ranking order", code comment) | `_shared/tailor/tailorer.ts:359-365` |
 | 2026-11-24 23:55 | Skill_Ranking tiers (jobhuntt `Skill_Ranking.md`) pick the skills | `_shared/tailor/skill-profile.ts:17` |
 
 Banned resume text (graduation year, CGPA, named claims) is enforced at the PDF gate; each pattern carries its
@@ -77,7 +80,7 @@ flowchart TD
   M[(master_profiles<br/>newest version)] --> T
   S[application at 'scored'] --> T[tailor]
   T -->|master trusted, posting fenced| G[Gemini]
-  G -->|refs JSON| SH[dedupe, drop invented skills,<br/>shape skills, content rules, held-title headline]
+  G -->|refs JSON| SH[dedupe, drop invented skills,<br/>shape skills, content rules, master headline]
   SH --> V{validator}
   V -->|bullet words only| RW[one bullet rewrite] --> V
   V -->|other violation| F[failed]
@@ -128,14 +131,16 @@ re-tailor of the queue for that round (memory `applyyy-2026-11-24-salary-and-190
 
 Full detail: [../../functions/tailor.md](../../functions/tailor.md). In short:
 
-- **Skills** (`shapeSkillGroups`, `_shared/tailor/tailorer.ts:221`): 5-7 groups; the AI group always seated with
+- **Skills** (`shapeSkillGroups`, `_shared/tailor/tailorer.ts:247`): 5-7 groups; the AI group always seated with
   >= 5 AI skills; each group seats 6, then fills the printed line with the next most relevant master skills, up to
-  2 lines (`packages/resume-template/src/page-fit.ts:597`). Ranking: JD-required, then the profile's core (Keep),
-  then JD tier weight, Skill_Ranking `priority1`/`priority2`, model pick, master order. `jdOnly` skills only when the
-  JD names them; `never` skills never. Tiers are code in `_shared/tailor/skill-profile.ts`.
-- **Headline:** the held title closest to the job title (`pickHeldTitle`, `content-rules.ts:328`), from experience
-  roles plus the approved allow-list, no seniority words. The master's own headline prints only when no held title
-  is printable (`validator.ts:1078`).
+  2 lines (`packages/resume-template/src/page-fit.ts:597`). Ranking (since 2026-12-03): every JD-named skill first
+  by JD tier, then the unnamed core (Keep), then the unnamed rest by Skill_Ranking `priority1`/`priority2`. A group
+  holding a JD must-have keeps a seat past the 7-group cap as a one-line group. `jdOnly` skills only when the JD
+  names them; `never` skills never; both also match a master name without its qualifier ("Maven (basic)").
+  Tiers and JD aliases are code in `_shared/tailor/skill-profile.ts`.
+- **Headline:** the master headline, trimmed, whatever the job (`_shared/tailor/tailorer.ts:751`, Teja 2026-12-02
+  23:40). A blank master headline counts as absent and the validator's fallback chain applies (`validator.ts:1078`).
+  `pickHeldTitle` (`content-rules.ts:328`) no longer sets it.
 
 ### 4.4 The one-page rule
 
@@ -158,7 +163,7 @@ Chromium. The real check is at send time (4.7). Measure queued rows: `worker/src
 ### 4.5 The auditor
 
 Full detail: [../../functions/auditor.md](../../functions/auditor.md). It re-runs the screener gates (work-auth
-included) before a human sees the row, enforces content rules and master facts (including the held-title headline),
+included) before a human sees the row, enforces content rules and master facts (a headline that is not the owner's own must be a held title),
 and runs the grounding detector. Zero findings is `audit_clean`; any finding is `audit_flagged`
 (`_shared/audit/audit.ts:61-64`). Clean rows may be batch-approved; flagged rows are reviewed one by one. Daily, it
 also re-gates the approval queue itself and drops rows that now fail a gate.
@@ -217,6 +222,7 @@ Per-function tables are in each function doc. Across the feature:
 | Pin missing or version deleted | Auditor fails the row; cover-letter skips it | `auditor/index.ts:513-531`, `cover-letter/run.ts:168-173` |
 | Gemini down or quota spent | Tailor leaves the row at `scored`; chat answers 429/503/502 | `tailor/index.ts:267`, `resume-assist/assist.ts:2490-2494` |
 | Page model says one page, real PDF is two | Worker refuses to send; row stays `approved` | `worker/src/render-resume-pdf.ts:124-126` |
+| JD must-haves span more than 7 skill groups | Extra must-have groups print as one-line groups; the page trim absorbs the line | `_shared/tailor/tailorer.ts:317-336` |
 | Chat edit breaks a floor or the page | Whole answer refused, reply says why | `_shared/resume-edit/server-plan.ts:245-248` |
 | Approve on an edited row whose re-audit errors | Approval held | `apps/web/src/features/approval/approveCheck.ts:72` |
 
@@ -228,8 +234,9 @@ Per-function tables are in each function doc. Across the feature:
 - **`tailored_hash` is not built.** The column exists; nothing computes it.
 - **Interview prep is not grounded** in the master ([interview-prep](../../functions/interview-prep.md)).
 - **Re-tailor from `audit_flagged`** is a human-only edge with no UI lane wired.
-- **Deploy state:** the 2026-12-02 tailor commits (`6bd612be` headline + line-fill, `d8933c0f` Skill_Ranking) are on
-  main; edge function deploy pending as of 2026-12-03. Check `updated_at` with MCP `list_edge_functions`.
+- **Deploy state:** the 2026-12-02 tailor commits (`6bd612be` headline + line-fill, `d8933c0f` Skill_Ranking),
+  `549f82d0` (skills + master headline) and `9b70fc9f` (detector stems) are on main; edge function deploy pending
+  (D1) as of 2026-12-03. Check `updated_at` with MCP `list_edge_functions`.
 
 ## 8. Related docs
 

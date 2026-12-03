@@ -1,7 +1,7 @@
 # Worker CLIs (`worker/src/cli/`)
 
 Each command-line entry point of the Playwright worker: what it does, how to run it, what it reads and
-writes, which workflow runs it, and how it fails. Code citations are `path:LINE` on `main` at `515985a1`.
+writes, which workflow runs it, and how it fails. Code citations are `path:LINE` on `main` at `73c0916b`.
 
 Product view (what Teja sees, the lanes, the rulings in full): [auto-apply](../product/features/auto-apply.md)
 and [manual apply lane](../product/features/manual-apply-lane.md). This page stays CLI-centric.
@@ -277,36 +277,75 @@ note (`apply_kit` or `apply_kit_skipped`, `worker/src/cli/apply-kit.ts:184`) and
 
 ---
 
-## run-one — matcher, tailor, auditor for one row (`worker/src/cli/run-one.ts`)
+## run-one — matcher, tailor, auditor for one row, or resume stalled rows (`worker/src/cli/run-one.ts`)
 
-**What it does.** Pushes ONE application through `matcher -> tailor -> auditor` by POSTing the deployed edge
-functions with `?application_id=` (`worker/src/cli/run-one.ts:161`), re-reading the row's status after each step
-and stopping at the first step that fails or does not move it (`worker/src/cli/run-one.ts:70-104`). Skips a step
-whose input status the row is not in, so a resumed run continues (`worker/src/cli/run-one.ts:16-24`). Never submits;
-stops at `awaiting_approval` at the latest.
+**What it does.** Two modes, never "the whole queue" (`RunMode`, `worker/src/cli/run-one.ts:123`):
 
-**Run.** `pnpm --filter '@applyy/worker' run run-one -- --id <uuid>` (`worker/package.json:14`).
-Workflow `.github/workflows/run-one.yml`: dispatch only, required input `application_id`, UUID-checked in shell
-first; runs `node worker/src/cli/run-one.ts --id "$APPLICATION_ID"` (`.github/workflows/run-one.yml:105`);
-concurrency keyed per id (`.github/workflows/run-one.yml:30-34`); 15-minute timeout.
+1. **One row by id** (`--id <uuid>`): pushes ONE application through `matcher -> tailor -> auditor` by POSTing the
+   deployed edge functions with `?application_id=` (`worker/src/cli/run-one.ts:325`), re-reading the row's status after
+   each step and stopping at the first step that fails or does not move it (`worker/src/cli/run-one.ts:183-218`).
+   Skips a step whose input status the row is not in, so a resumed run continues (`worker/src/cli/run-one.ts:16-24`).
+2. **Stalled-row resume** (`--resume-stalled`, since `c8eee58d`): finishes rows Teja already started that stalled.
+   Runs `tailor -> auditor` only (`RESUME_STEPS`, `worker/src/cli/run-one.ts:33`); the matcher is never called, so
+   scouted rows still stop at Ready to tailor (Teja 2026-11-18 21:45). `runPipeline` takes its step list as a required
+   argument, so the resume path cannot reach the matcher by a forgotten default (`:183`).
 
-**Env names.** The sign-in four only (`worker/src/cli/run-one.ts:136-144`). No agent key: the edge functions
+Never submits; stops at `awaiting_approval` at the latest.
+
+**Which rows the resume picks** (`partitionStalled`, `worker/src/cli/run-one.ts:95`):
+- status in `scored | tailored | audit_clean | audit_flagged` (`RESUME_STATUSES`, `:60`);
+- the row's FIRST `-> scored` event is at or after `RESUME_CUTOVER_ISO` (`:46`). That cutover is when the scheduled drain
+  stopped scoring (2026-11-18); every matcher run since is a one-row, human-chosen call. A row scored before it, or
+  never scored, is not resumed;
+- no status change for 6 h (`RESUME_STALE_MS`, `:51`), so an in-flight row is never resumed twice;
+- stalled no longer than 72 h (`RESUME_MAX_STALL_MS`, `:58`). Older rows are logged by id as "need a human", never
+  retried, so a row that always fails cannot hold a slot forever;
+- oldest stall first, at most 5 rows per run (`RESUME_MAX_ROWS`, `:53`), one row at a time.
+
+**Run.** `pnpm --filter '@applyy/worker' run run-one -- --id <uuid>` or `... -- --resume-stalled`
+(`worker/package.json:14`). Exactly one of the two; anything else (extra flags, both, neither) is a usage error before
+any network call (`parseMode`, `worker/src/cli/run-one.ts:126`).
+Workflow `.github/workflows/run-one.yml`:
+- dispatch with `application_id` = mode 1; dispatch with `resume_stalled` ticked = mode 2; the validate step refuses
+  both or neither (`.github/workflows/run-one.yml:81-97`);
+- schedule `23 3,11,19 * * *` UTC, three slots a day, always mode 2 (`.github/workflows/run-one.yml:22`, `:76`). A
+  schedule never runs an id;
+- runs `node worker/src/cli/run-one.ts --resume-stalled` or `--id "$APPLICATION_ID"` (`.github/workflows/run-one.yml:137-141`);
+- concurrency keyed per id, one shared group for every resume run (`.github/workflows/run-one.yml:51-56`); 30-minute
+  timeout (`:66`).
+
+**Env names.** The sign-in four only (`worker/src/cli/run-one.ts:302-308`). No agent key: the edge functions
 advance status server-side.
 
-**DB.** Reads `applications.status`. Edges are taken by the edge functions, not this process:
-`passed_filters -> scored|dropped_filter` (matcher), `scored -> tailored` (tailor),
+**DB.** Reads `applications.status`; the resume also reads `applications` (`id, status, status_changed_at`) and
+`application_events` (`application_id, created_at` where `to_status = 'scored'`) (`worker/src/cli/run-one.ts:264`, `:277`).
+Writes nothing itself. Edges are taken by the edge functions, not this process:
+`passed_filters -> scored|dropped_filter` (matcher, mode 1 only), `scored -> tailored` (tailor),
 `tailored -> audit_clean|audit_flagged -> awaiting_approval` (auditor).
 
+**Check it live.** `gh run list --workflow=run-one.yml --limit 10` (scheduled runs show event `schedule`); the log
+line `resume-stalled: N row(s) selected` names the ids.
+
 ### Edge cases and failure modes
-- **Missing data:** a missing or invisible row reads as status `null`; every step is skipped (`worker/src/cli/run-one.ts:80`).
-- **Malformed data:** a non-JSON body is kept as raw text and printed (`worker/src/cli/run-one.ts:166-174`); a 200
-  body with `success:false` or `failures` stops the run (`worker/src/cli/run-one.ts:60-67`).
-- **Timeout:** not handled in code (no fetch timeout at `worker/src/cli/run-one.ts:161`); the 15-minute job timeout
+- **Missing data:** a missing or invisible row reads as status `null`; every step is skipped (`worker/src/cli/run-one.ts:194`).
+  Resume: a row with no `-> scored` event, or any missing field, is never resumed (`worker/src/cli/run-one.ts:268-294`).
+- **Malformed data:** a non-JSON body is kept as raw text and printed (`worker/src/cli/run-one.ts:330-338`); a 200
+  body with `success:false` or `failures` stops the run (`worker/src/cli/run-one.ts:171-178`). A timestamp that is not
+  ISO with a zone reads as unreadable and keeps the row out of the resume (`worker/src/cli/run-one.ts:81`).
+- **Unknown flag:** refused before any network call; it used to be ignored, so a typo like `--dry-run` ran live
+  calls (`worker/src/cli/run-one.ts:127-131`).
+- **Resume read error:** the candidate or event read failing fails the run; it never reads as "nothing stalled"
+  (`worker/src/cli/run-one.ts:266`, `:279`).
+- **Timeout:** not handled in code (no fetch timeout at `worker/src/cli/run-one.ts:325`); the 30-minute job timeout
   ends it.
-- **403/429/5xx:** one attempt, no retry; `!res.ok` stops the run and prints the body (`worker/src/cli/run-one.ts:86-96`).
+- **403/429/5xx:** one attempt, no retry; `!res.ok` stops that row and prints the body (`worker/src/cli/run-one.ts:200-210`).
+  In the resume, a stopped row turns the run red, but the other rows still run (`worker/src/cli/run-one.ts:377`).
+- **Always-failing row:** retried on each tick for up to 72 h (about 9 attempts), then only logged as "need a human"
+  (`worker/src/cli/run-one.ts:112`, `:369`).
 - **Vacuous success:** a row at a status no step reads (e.g. already `awaiting_approval`) skips all three and still
-  exits 0 (`worker/src/cli/run-one.ts:80-103`).
-- **Duplicate request:** two dispatches for the same id queue, never run together (`.github/workflows/run-one.yml:30-34`).
+  exits 0 (`worker/src/cli/run-one.ts:194-217`). A resume run with nothing stalled exits 0 and logs `none`.
+- **Duplicate request:** two dispatches for the same id queue, never run together; two resume ticks share one group
+  (`.github/workflows/run-one.yml:51-56`).
 
 ---
 
@@ -317,6 +356,9 @@ dedupes postings into `jobs`, screens them with the shared screener, and upserts
 `passed_filters` or `dropped_filter`. If the screener context cannot load, rows are inserted at `discovered` and the
 run closes failed (`worker/src/cli/scout.ts:270-281`, `:484-486`). Also marks disappeared postings and does capped
 Workday detail reads.
+The jobs write (stored lookup, insert-only new rows, refresh of re-sighted rows, raced-id lookup) is
+`persistJobBatch`, one loop shared with the edge scout since `e858d348` (`worker/src/cli/scout.ts:445`;
+`supabase/functions/_shared/scout/persist-jobs.ts:75`, re-exported by `worker/src/scout/persist-jobs.ts:24`).
 
 **Run.** `pnpm --filter '@applyy/worker' run scout` (`worker/package.json:16`); `--force` or `SCOUT_FORCE=true`
 discovers while the kill switch is off (`worker/src/cli/scout.ts:90`). Workflow `.github/workflows/scout.yml`: cron

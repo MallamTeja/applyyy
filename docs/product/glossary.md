@@ -224,7 +224,7 @@ Note: the DB name uses `_` (`scout_ats`), the function folder uses `-` (`scout-a
 ## Known gaps and open questions
 
 - Bot submit (stage 5) has never been proven live. Receipt-confirm (stage 6) is on hold by Teja's
-  ruling. Source: the newest `docs/handoff/*orchestrator-handoff.md` and `docs/handoff/2026-11-12-1305-pending-tasks.md`.
+  ruling. Source: the newest `docs/handoff/*orchestrator-handoff.md` and `docs/handoff/2026-12-03-pending-tasks.md`.
 - The repo `CLAUDE.md` §1 says "a cap of 3 per run". That is only the default. Apply-on-approve
   runs set `APPLY_MAX_SUBMITS=25` (`.github/workflows/apply.yml`).
 - Commit rule drift: repo `CLAUDE.md` §2 says "one commit per finished task"; the memory file

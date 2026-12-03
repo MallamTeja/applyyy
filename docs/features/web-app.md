@@ -1,6 +1,7 @@
 # Web app reference (`apps/web`)
 
-_Written 2026-12-03 against `origin/main` `515985a1`. Every `path:LINE` below was read at that commit.
+_Written 2026-12-03 against `origin/main` `515985a1`; lines on files changed since re-read at `73c0916b` (S23
+accessibility, `0a493988`). Every `path:LINE` below holds on `73c0916b`.
 If the code and this page disagree, the code wins: fix this page._
 
 The web app is the operator console: a React + Vite + TypeScript single-page app that Vercel builds and serves
@@ -94,8 +95,8 @@ Applied) and `features/profile/` (`pdfExtractor.ts`, used by Master profile).
 |---|---|
 | `supabaseConfig.ts` | Decides "ready", "unconfigured" (console still opens) or "refused" (fatal). A non-anon key is refused (`resolveSupabaseConfig` `:87`, `describeRefusal` `:136`). Env names: `VITE_SUPABASE_URL`, `VITE_SUPABASE_ANON_KEY`. |
 | `keyRole.ts` | Reads the `role` claim of the key, so a pasted service-role key never ships in the bundle (`isBrowserSafeKey` `:94`). |
-| `supabase.ts` | The one client, or `null` when unconfigured, never a stub that returns empty rows (`:56-64`). Session persists and auto-refreshes (`:71-72`). `requireSupabase` throws with the missing env names (`:107`). |
-| `useAuth.ts` | Session state, sign-in, sign-up, sign-out (`useAuth` `:85`, `isSessionValid` `:68`). |
+| `supabase.ts` | The one client, or `null` when unconfigured, never a stub that returns empty rows (`:56-64`). Session persists and auto-refreshes (`:71-72`). `supabaseStatus` names the missing env vars so a page shows a notice, not an empty table (`:93`). |
+| `useAuth.ts` | Session state, sign-in, sign-up, sign-out (`useAuth` `:70`, `formatAuthError` `:53`). |
 | `edgeCall.ts` | `invokeEdge` (`:145`): on a session 401 it refreshes once and retries once. If that fails it signs out **this browser only** and returns `signed_out` with `SIGNED_OUT_MESSAGE` (`:18`). Optional client timeout `EDGE_CLIENT_TIMEOUT_MS` = platform limit 150 s + 30 s (`:101-104`). `invokeEdgeStream` (`:265`) is the NDJSON variant used by the resume chat. |
 | `readState.ts` | `classifyRead` keeps "not connected / signed out / failed / empty" apart (`:96`). |
 | `useApplicationCounts.ts` | Shared store for the `application_status_counts` RPC (`:184`), shape-checked by `statusCounts.ts:40`. Read once per session and re-read when data moves, not on every click. |
@@ -126,7 +127,8 @@ Applied) and `features/profile/` (`pdfExtractor.ts`, used by Master profile).
 - While the stored session loads, it shows "Verifying operator session..." (`:223-232`). Without a user it renders `LoginPage` (`:235-237`).
 - Rail from `CONSOLE_SECTIONS`, Command palette (Ctrl/Cmd+K, `CommandPalette.tsx`), theme toggle (`ThemeToggle.tsx`), sign-out (`:366`).
 - **Manual apply badge and status counts refresh when data moves.** A `PerformanceObserver` watches finished `/rest/v1/rpc/*` and `/functions/v1/*` requests. Any of them counts as a possible move, and the re-reads are coalesced (`:108-135`). It also re-reads on a return to the tab after more than a minute. Test: `shellNoRefetchOnNavE2e.test.ts`.
-- Toasts: `Toast.tsx`. Every toast, errors included, closes after 3.2 s (`Toast.tsx:35`). Audit finding C6, still open.
+- **Skip link.** "Skip to content" is the first Tab stop and jumps past the rail to `<main id="main">` (`AppShell.tsx:242`, `:380`; S23 A14).
+- Toasts: `Toast.tsx`. Success and info close after 3.2 s; an error stays until its close button (`autoDismissMs`, `Toast.tsx:26`; S23 C6, closed).
 
 ### Edge cases (auth and shell)
 - **Badge read fails**: the badge shows unknown (`null`), and the read time is reset so the next click retries (`AppShell.tsx:103`).
@@ -223,10 +225,14 @@ to tailor (ruling 2026-11-01, `discoveredList.ts:360-365`). From here Teja can:
 - reject or undo;
 - run the typed-confirm bulk pipeline.
 
+A job card opens its JD by mouse or keyboard (Enter/Space; `DiscoveredJobsPage.tsx:1255`). The JD panel is a
+`role="dialog"` named by the job title; Escape closes it (`DiscoveredJobsPage.tsx:1406-1410`, `:607`). The Scan
+modal is a labelled dialog too; Escape closes it only when no scan is running (`features/pipeline/DiscoveryModal.tsx:151`, `:198`).
+
 - **Reads:**
-  - `applications` with jobs, by lane status, 300 per page (`DiscoveredJobsPage.tsx:355-359`; `discoveredList.ts:70`, `:189`)
+  - `applications` with jobs, by lane status, 300 per page (`DiscoveredJobsPage.tsx:358-362`; `discoveredList.ts:70`, `:189`)
   - Ready to tailor hides gone postings (`disappeared_at is null`, `discoveredList.ts:195-205`). They are listed in the collapsed "Gone after Ready" section (`GoneAfterReady.tsx`, `discoveredList.ts:245-258`).
-  - the full JD on modal open (`DiscoveredJobsPage.tsx:574`)
+  - the full JD on modal open (`DiscoveredJobsPage.tsx:577`)
   - counts through the `application_status_counts` RPC
 - **Writes:** only `advance_application_status` as `human`, from `rejectJob.ts:110`.
 - **Human edges:**
@@ -398,8 +404,8 @@ Six pages. Full detail: [answer-bank-and-settings.md](../product/features/answer
 
 **Edge cases and failure modes** (per page in the product doc). In short:
 - A failed read blocks saves on Search preferences, Answer bank and Filters (`SearchPreferencesPage.tsx:141-144`; `answerBankStore.ts:501-510`; `storeReadErrorBlocksSave.test.ts`).
-- A duplicate insert (23505) is shown as "already registered/on your blocklist" (`WatchlistPage.tsx:167`; `BlocklistPage.tsx:94-95`).
-- Watchlist Remove and Blocklist Unblock delete at once, with no confirm (`WatchlistPage.tsx:486`; `BlocklistPage.tsx:245-251`). Audit finding C4 is still open.
+- A duplicate insert (23505) is shown as "already registered/on your blocklist" (`WatchlistPage.tsx:169`; `BlocklistPage.tsx:94-95`).
+- Watchlist Remove asks first with an inline confirm (`WatchlistPage.tsx:474-504`, S23). Blocklist Unblock still deletes at once, with no confirm (`BlocklistPage.tsx:245-251`): audit finding C4 is half open.
 
 ### Resume preview (shared, `features/resume-preview/`)
 
@@ -467,7 +473,7 @@ suite's header says what it pins.
 
 | Area | Suites |
 |---|---|
-| App-wide guards | `inlineConfirm`, `inlineConfirmMountE2e`, `noJsxCommentText`, `noEmoji`, `routeChunks`, `routes`, `theme`, `selfHostedFonts`, `safeHref`, `edgeCallSites`, `sessionRefresh`, `supabaseConfig`, `keyRole`, `auth`, `readState`, `statusCounts`, `shellNoRefetchOnNavE2e`, `vercelIgnoreCommand`, `e2eSuite` |
+| App-wide guards | `inlineConfirm`, `inlineConfirmMountE2e`, `noJsxCommentText`, `noEmoji`, `routeChunks`, `routes`, `theme`, `selfHostedFonts`, `safeHref`, `edgeCallSites`, `sessionRefresh`, `supabaseConfig`, `keyRole`, `auth`, `readState`, `statusCounts`, `shellNoRefetchOnNavE2e`, `vercelIgnoreCommand`, `e2eSuite`, `s23Static`, `s23Css`, `s23A11yE2e` |
 | Approval | `approval*`, `approve*`, `aiEdit*`, `claimNotice`, `attestBullet`, `attestSkill`, `addSkill*`, `addableSkillMatrix`, `diffViewSlim`, `dockChatE2e`, `structureEditsUi`, `skillLineWrap`, `skillsGroupedDiff`, `assistStream`, `resumeChat`, `pageFitEdit`, `saveTailoredEdit`, `tailoredEdits`, `coverLetterStaleNotice` |
 | Discovery / pipeline | `addJobLinkPanel`, `discovered*`, `discoveryNoFastPath`, `drawerSendPipeline`, `pipeline*`, `rowPipeline*`, `webScoutPanel`, `scan*`, `postscreenDrainTriggers`, `remoteDiscoveryRetired`, `jdPlainText`, `kitSkipNoApplyUrl` |
 | Applied / manual / health / emails | `applied*`, `manualApply*`, `leftQueue*`, `needsYouQueues`, `receiptMarker`, `advanceRecovery`, `healthRuleWarnings`, `agentFreshness`, `agentRunsBeyondWindow`, `humanLanes`, `email*` |
@@ -485,5 +491,4 @@ suite's header says what it pins.
   (`SearchPreferencesPage.tsx:770-790`). The screener reads them as **per year** (`salary-screen.ts:13`).
 - Stale comments: `aiEdit.ts:1145` ("nine shapes"; there are 12), `save-tailored-edit.ts:223` ("the two human
   edges out of awaiting_approval"; the re-tailor edge `awaiting_approval -> passed_filters` also exists),
-  `AnswerBankPage.tsx:659` (cites `answerBankDeleteConfirm.test.ts`, which does not exist),
   `FollowUpNudgesPage.tsx:9` ("snoozed").

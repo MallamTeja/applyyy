@@ -43,8 +43,7 @@ Gate order (cheapest first): not `POST` is 405; secret unset is 500; secret abse
 (constant-time compare); `SUPABASE_URL` not a hosted project is 500; production ref is 409; ref not
 equal to the marker is 409.
 
-Dead constant: `MAX_INCIDENTAL_ROWS` (`supabase/functions/rls-proof/index.ts:78`) is declared and never
-read. The emptiness check only uses the exact-zero rule.
+The emptiness check uses only the exact-zero rule. (A dead `MAX_INCIDENTAL_ROWS` constant was removed in 38285eb0.)
 
 ## Database
 

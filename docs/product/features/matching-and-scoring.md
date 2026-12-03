@@ -1,6 +1,6 @@
 # Matching and scoring (the Matcher)
 
-_Rewritten 2026-12-03 against origin/main `515985a1`. Engineer reference: [matcher](../../functions/matcher.md),
+_Rewritten 2026-12-03 against origin/main `515985a1`; updated for `73c0916b` (S33 seniority penalty, on main, deploy pending D1 as of 2026-12-03). Engineer reference: [matcher](../../functions/matcher.md),
 [jd-refetch](../../functions/jd-refetch.md), [job-link-intake](../../functions/job-link-intake.md)._
 
 ## What it is
@@ -52,7 +52,8 @@ flowchart TD
     S -- yes --> F
     S -- no --> R[stay at passed_filters, retry later]
     G -- ok --> W[weighted total 0-100]
-    W --> T{score >= 30<br/>or pasted?}
+    W --> SP[minus seniority penalty<br/>S33, capped at 50]
+    SP --> T{adjusted score >= 30<br/>or pasted?}
     T -- yes --> SC[scored -> Tailor]
     T -- no --> D2[dropped_filter<br/>match_below_threshold]
 ```
@@ -86,14 +87,18 @@ flowchart TD
 6. **Score.** `_shared/match/scorer.ts` builds the prompt and calls Gemini through `_shared/gemini/client.ts`
    (key pool, 429 retry, a 5 s gap between calls from `matcher/pacer.ts`). Rows run one by one, with a
    per-run deadline checked between rows; unreached rows wait for the next run.
-7. **Decide.** `decideScoreThreshold` returns `advance`, `drop` or `invalid`.
-8. **Write, then move.** `match_score` and `match_reasoning` first (only while the row is still at
+7. **Seniority penalty (S33).** `matcher/seniority.ts` takes fixed points off for senior signals the
+   screener lets through: Senior/Staff/Lead/Architect/Manager or grade II/III+ in the title, a soft
+   "3+ years of experience" in the JD, senior prose ("founding engineer", "veteran engineer"). Capped at 50;
+   an intern/junior/new-grad title is exempt. See "The seniority penalty" below.
+8. **Decide.** `decideScoreThreshold` judges the ADJUSTED score: `advance`, `drop` or `invalid`.
+9. **Write, then move.** `match_score` (adjusted) and `match_reasoning` first (only while the row is still at
    `passed_filters`), then `advance_application_status` with the stamp of that write. A racing run gets
    PT409 and reports `skipped_stale`.
-9. **Settle unreadable answers.** A row whose answer could not be read is failed only if another row in
+10. **Settle unreadable answers.** A row whose answer could not be read is failed only if another row in
    the same run was read fine AND the same row was unreadable in an earlier run too. A first strike is
    recorded and retried.
-10. **Report.** `agent_runs` gets `rows_in`, `rows_out`, `error_count`, `gemini_calls` and notes. The
+11. **Report.** `agent_runs` gets `rows_in`, `rows_out`, `error_count`, `gemini_calls` and notes. The
     response has a top-level `reason` (`target_not_found`, `target_not_at_input_status`,
     `target_posting_gone`, `rate_limited`).
 
@@ -127,6 +132,27 @@ The floor is `MATCH_ADVANCE_FLOOR = 30` in `supabase/functions/_shared/match/sco
 `_shared/pipeline/row-pipeline.ts` feeds the web sentence "Dropped by the matcher: it scored N, below the
 matcher's advance floor" (`apps/web/src/features/pipeline/DrawerAppCard.tsx`); `apps/web/test/rowPipelineParity.test.ts`
 fails if the two differ.
+
+### The seniority penalty (S33)
+
+Teja is a fresher, so a senior posting is a near-certain rejection however well the skills match. The
+model judges skills and is blind to grade (one senior posting scored 86). The penalty moves a middling
+senior match below the floor, so it never costs a Tailor call or Teja's review; a strong-skill senior
+match can still survive.
+
+| Signal | Points |
+|---|---|
+| Staff / Principal / Distinguished title | 40 |
+| Senior, Lead, Architect, Manager, grade III+ title | 30 |
+| Grade II title (often reachable with strong internships) | 15 |
+| Soft "N+ years of experience" in the JD, N >= 3 | 15 |
+| Senior prose in the JD | 10 |
+
+The strongest title signal counts once; JD signals add to it; the total is capped at 50. An entry-level
+title (intern, junior, trainee, new grad, fresher) exempts everything. The card's reasoning ends with
+`[seniority -N: signals]` when points were taken. Weights are fixed in code
+(`supabase/functions/matcher/seniority.ts:48`), not settings. Not shipped yet: re-scoring an already
+tailored resume (the other half of S33).
 
 ### Why the floor must never be removed
 
@@ -202,17 +228,18 @@ select count(*) from applications where status = 'passed_filters';
 ## Edge cases and failure modes
 
 Product summary; the per-function tables with every line citation are in [matcher](../../functions/matcher.md),
-[jd-refetch](../../functions/jd-refetch.md) and [job-link-intake](../../functions/job-link-intake.md). Lines are on `515985a1`.
+[jd-refetch](../../functions/jd-refetch.md) and [job-link-intake](../../functions/job-link-intake.md). Lines are on `73c0916b`.
 
 | Case | What Teja sees | Where |
 |---|---|---|
 | Job has no description or title | row goes to Failed before any Gemini call | `supabase/functions/matcher/fail-exit.ts:60`, `:163` |
 | No-description scouted job | jd-refetch reads the JD on its cron; dead posting = Failed (`posting_closed`); unreadable = stays in Ready to tailor | `supabase/functions/jd-refetch/handler.ts:188` |
-| Gemini rate limit (429) or overload (5xx) | row stays in Ready to tailor for the next run; run reason `rate_limited` | `supabase/functions/matcher/index.ts:442-446`, `supabase/functions/matcher/run-reason.ts:37` |
+| Senior posting with a good skill match | score shown already reduced; reasoning names the seniority signals; dropped if the reduced score is under 30 | `supabase/functions/matcher/seniority.ts:132`, `supabase/functions/matcher/index.ts:645` |
+| Gemini rate limit (429) or overload (5xx) | row stays in Ready to tailor for the next run; run reason `rate_limited` | `supabase/functions/matcher/index.ts:444-448`, `supabase/functions/matcher/run-reason.ts:37` |
 | Gemini key rejected (403) | that key is rested; the next key is tried | `supabase/functions/_shared/gemini/client.ts:566` |
 | Gemini gives garbage twice | Failed (`unreadable_score` / `gemini_returned_no_text`); once = retried | `supabase/functions/matcher/fail-exit.ts:270` |
-| Run hits the 150 s limit | unfinished rows wait for the next run; never half-written | `supabase/functions/matcher/index.ts:496-498` |
-| Settings unreadable | run stops before scoring; nothing passes ungated | `supabase/functions/matcher/index.ts:331` |
+| Run hits the 150 s limit | unfinished rows wait for the next run; never half-written | `supabase/functions/matcher/index.ts:498-500` |
+| Settings unreadable | run stops before scoring; nothing passes ungated | `supabase/functions/matcher/index.ts:333` |
 | Two runs on the same row | only one score and one move land | `supabase/functions/matcher/write-score.ts:57`, `:109` |
 | Same link pasted twice | one job, one application; no re-run once in the approval queue | `supabase/functions/job-link-intake/index.ts:120`, `supabase/functions/job-link-intake/handler.ts:601` |
 | Pasted page needs a login or is blocked | "Could not read that page" (`needs_text`) | `supabase/functions/job-link-intake/handler.ts:359` |

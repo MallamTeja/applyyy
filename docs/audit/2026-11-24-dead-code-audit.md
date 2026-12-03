@@ -2,7 +2,9 @@
 
 Read-only audit asked for by Teja 11:43 ("do we have much dead code in this large code base, obsolete features, removed features?").
 Method: `git grep -w` per export across the WHOLE repo (worker/ and apps/web import function code by relative path), `supabase functions list`, `gh run list` per workflow. Nothing was edited.
-Work item: **S44** in `docs/handoff/2026-11-12-1305-pending-tasks.md`.
+Work item: **S44**, carried as row **X1** in `docs/handoff/2026-12-03-pending-tasks.md`.
+
+> **Status 2026-12-03:** Partly done. S44a (05585479) and the X1 wipe (38285eb0) removed: `validator-ats.ts`, `buildFallbackPrepPack`, `requireSupabase`, `isSessionValid`, `POLLABLE_COMPANIES`, `NO_BOARD_FOUND_*` and `ATS_CHECK_AGENT`. **Correction:** `checkAtsReadability` is LIVE since c0fcebe4 (`worker/src/render-resume-pdf.ts`), so the "only tests call it" row below is wrong; it is kept. `PROBED_ABSENT_COMPANIES` is kept too. For what is still dead, re-run this doc's method; the body below is the original record.
 
 **Size:** ~2,700 production lines dead with high confidence, plus ~1,350 test lines that cover only that code (~4,050 total). ~1,850 more lines need a ruling. All 19 function folders are deployed and every one has a caller.
 

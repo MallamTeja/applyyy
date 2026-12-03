@@ -187,5 +187,5 @@ Many rules in `CLAUDE.md` come from a dated incident. A few examples:
 - [../functions/README.md](../functions/README.md)
 - [../features/web-app.md](../features/web-app.md)
 - [../ops/ci-and-workflows.md](../ops/ci-and-workflows.md)
-- The newest `docs/handoff/*orchestrator-handoff.md` (`ls docs/handoff | tail`) and [../handoff/2026-11-12-1305-pending-tasks.md](../handoff/2026-11-12-1305-pending-tasks.md)
+- The newest `docs/handoff/*orchestrator-handoff.md` (`ls docs/handoff | tail`) and [../handoff/2026-12-03-pending-tasks.md](../handoff/2026-12-03-pending-tasks.md)
 - [../status/2026-09-progress-log-archive.md](../status/2026-09-progress-log-archive.md)
