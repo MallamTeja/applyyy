@@ -198,6 +198,11 @@ export function stemToken(token: string): string {
       }
     }
   }
+  /* -ment (r7, 2026-11-24): live row 389233df flagged a summary's "development" against master "Developed": a noun
+     and its verb, so "development"/"deployment" now meet "develop"/"deploy" from -ed. AFTER the -ed loop on purpose:
+     "implemented" -> "implement" -> "imple" lands where "implement" does, and "experimented" meets "experiment". The
+     5-letter base floor keeps short words whole ("document", "comment", "payment", "element" are not derivations). */
+  if (stem.endsWith("ment") && stem.length - 4 >= 5) stem = stem.slice(0, -4);
   // "gate"/"automate" lose the final e so they meet "gat"/"automat" from "gating"/"automating".
   if (stem.length > 3 && stem.endsWith("e")) stem = stem.slice(0, -1);
   // The comparable stem.
@@ -434,6 +439,20 @@ export function skillTermsIn(text: string, masterSkillNames: Iterable<string>): 
  * @param jobDescription The posting, or null/absent; without it the jd_keyword_dropped check is skipped.
  * @returns Array of AuditFinding objects describing any detected discrepancies.
  */
+/* Summary skill terms that may ground by STEM, not only by exact word (r7, 2026-11-24; closed 2026-12-03).
+   WHY A CLOSED SET: stemming throws away a term's own word-bounded pattern, so an open rule let "React" ground on
+   "Reacted". Only process words, whose inflections genuinely say the same thing, are listed. Lower-case keys. */
+const STEMMABLE_SUMMARY_TERMS: ReadonlySet<string> = new Set([
+  // Live row cc6e2229: summary "Debugging", master bullet "debugged".
+  "debugging",
+  // Same shape: "monitored" in a bullet states monitoring.
+  "monitoring",
+  // "tested" states testing.
+  "testing",
+  // "cached" states caching.
+  "caching",
+]);
+
 export function detectAuditFindings(
   master: MasterProfile,
   resume: ResolvedResume,
@@ -982,8 +1001,26 @@ export function detectAuditFindings(
       // Every bullet of every section.
       ...[...index.bullets.values()].map((info) => info.bullet.text),
     ].join("\n");
-    // Summary terms the master never states.
-    const unknownTerms = skillTermsIn(resume.summary, index.skillNames.values()).filter((term) => !keywordAppearsIn(term, masterWords));
+    /* Stems of the same corpus (r7, 2026-11-24): live row cc6e2229 flagged a summary's "Debugging" though a master
+       bullet says "debugged", because this check matched exact tokens only. Bullet TAGS stay out on purpose: a tag
+       would then vouch for tech its bullet text never states, which is the fail-open this check exists to stop. */
+    const masterStems = new Set(tokenizeText(masterWords).map(stemToken));
+    // Summary terms the master never states, exactly or as an inflection.
+    const unknownTerms = skillTermsIn(resume.summary, index.skillNames.values()).filter((term) => {
+      // The exact, word-bounded match first: it handles "Node.js", "C++" and multi-word names.
+      if (keywordAppearsIn(term, masterWords)) return false;
+      // The term's own tokens, to decide whether a stem match is safe.
+      const tokens = tokenizeText(term);
+      /* Stem match only for a single plain word ("Debugging"). "C++" tokenizes to "c" and would ground on any stray
+         "c"; "Machine Learning" would ground on "machine" in one bullet and "learning" in another. Both stay exact. */
+      /* AND only for a CLOSED list of process words (2026-12-03): a tech name that is also an English word would
+         otherwise ground on ordinary prose ("React" on "Reacted", "Spark" on "Sparked", "Express" on "Expressed",
+         "Helm" on "Helmed", "Go" on "go-to"), which is the fail-open this check exists to stop. A new process word is
+         added here on purpose, with the live row that needed it. */
+      if (!STEMMABLE_SUMMARY_TERMS.has(term.toLowerCase())) return true;
+      // A process word as one plain token, grounded by any inflection the master states ("debugged").
+      return !(tokens.length === 1 && tokens[0] === term.toLowerCase() && masterStems.has(stemToken(tokens[0])));
+    });
     // One finding for the whole summary, naming every unknown term.
     if (unknownTerms.length > 0) {
       // Flags the row for individual review.
