@@ -565,10 +565,14 @@ to its frozen resume (`rebuildOriginal`). Never write a default (`?? null`) into
 that gets stored: an absent field must stay absent.
 - `summary_variant?: NodeId | null` — which master summary variant prints; null or
   absent = the default. An id the master lacks is refused.
-- `headline_title?: string` (2026-11-08) — the header's role title: the job title with
-  seniority words removed, never invented. The tailor sets it (`cleanRoleTitle` in
-  `_shared/tailor/content-rules.ts`); the validator prints it as `identity.headline`
-  ahead of the variant's and the master's. A value outside the cleaned shape is refused.
+- `headline_title?: string` (2026-11-08; rule changed 2026-12-02) — the header's role
+  title. The tailor sets it to the master's own `identity.headline`, trimmed, whatever the
+  job (`_shared/tailor/tailorer.ts`): Teja ruled the header never names a role he did not
+  hold, and the owner's headline is the one title he always stands behind. A blank master
+  headline leaves it absent, so the owner's headline fallback prints instead of the row
+  being refused. The validator prints it as `identity.headline` ahead of the variant's and
+  the master's. A value outside `ROLE_TITLE_SHAPE` is refused, so a malformed title never
+  reaches a PDF.
 
 ### Two rendering contracts
 

@@ -93,7 +93,7 @@ test("education, project, award and certification display fields are checked too
 });
 
 test("the headline: the master's or a variant's own headline passes; a team name or untraced title is dropped", () => {
-  // The master's own headline (old rows where cleanRoleTitle found no role).
+  // The master's own headline: what the tailor prints on every row since 549f82d0, so the auditor must pass it.
   const own = resume();
   // Master headline.
   (own.identity as { headline: string | null }).headline = "Software Engineer";

@@ -540,11 +540,12 @@ export interface TailoredProfile {
    */
   summary_variant?: NodeId | null;
   /**
-   * The header's role title: the role being applied for, cleaned from the job title (Teja, 2026-11-08 15:46 IST:
-   * "header role title = the role being applied for"; seniority words removed, never invented). Set by the tailor
-   * (content-rules.ts cleanRoleTitle), printed by the validator as `identity.headline` over the variant's and the
-   * master's. Optional and copied AS HELD: absent = the headline exactly as before, so every stored tailor_refs
-   * from before re-validates to its stored resume (rebuildOriginal). A value outside the cleaned shape is refused.
+   * The header's role title. The tailor (tailorer.ts) sets it to the master's own identity.headline, trimmed, for
+   * every job (Teja, 2026-12-02 23:40), because the header must never name a role he did not hold; this replaces the
+   * 2026-11-08 rule that printed the job's own cleaned title. Blank master headline = left absent, so the owner's
+   * fallback prints instead of every row being refused. Printed by the validator as `identity.headline` over the
+   * variant's and the master's. Optional and copied AS HELD: absent = the headline exactly as before, so every stored tailor_refs
+   * from before re-validates to its stored resume (rebuildOriginal). A value outside ROLE_TITLE_SHAPE is refused.
    */
   headline_title?: string;
   skills: DocumentOrdered<TailoredSkill>;

@@ -37,7 +37,8 @@ import type {
 } from "../contracts/shared-types.ts";
 
 // The only shape a header role title may have (2026-11-08): starts with a letter; letters, digits, spaces and
-// & + # . / - after it; 2-60 characters. Exported so cleanRoleTitle (content-rules.ts) emits exactly what this accepts.
+// & + # . / - after it; 2-60 characters. Exported so content-rules.ts keeps only held titles this accepts, and the
+// tailor's master-headline copy (549f82d0) is refused here rather than printed when it is malformed.
 export const ROLE_TITLE_SHAPE = /^[A-Za-z][A-Za-z0-9 &+#./-]{1,59}$/;
 
 // Every way a tailoring can be dishonest or malformed. A discriminated union so the
@@ -999,8 +1000,9 @@ export function validateTailoredProfile(
   const variant = variantId === null ? undefined : (master.summary_variants ?? []).find((candidate) => candidate.id === variantId);
   // A picked id the master does not hold is a fabricated ref, never quietly read as the default.
   if (variantId !== null && variant === undefined) violations.push({ kind: "unresolved_ref", ref: variantId, where: "summary_variant" });
-  // The header role title (2026-11-08): when present it must be the cleaned shape cleanRoleTitle produces (words,
-  // digits and & + # . / - only, 2-60 characters). Anything else (markup, a sentence, an empty string) is refused,
+  // The header role title (2026-11-08): when present it must match ROLE_TITLE_SHAPE (words, digits and & + # . / -
+  // only, 2-60 characters), even though the tailor copies it from the master headline: a stored or hand-edited row
+  // is not trusted to have come from that copy. Anything else (markup, a sentence, an empty string) is refused,
   // never printed: a free-text header would be the one line of the resume nobody traced (CLAUDE.md section 6).
   if (tailored.headline_title !== undefined && !ROLE_TITLE_SHAPE.test(tailored.headline_title)) violations.push({ kind: "unresolved_ref", ref: String(tailored.headline_title), where: "headline_title" });
 
