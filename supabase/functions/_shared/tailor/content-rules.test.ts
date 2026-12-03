@@ -325,14 +325,14 @@ test("tailor picks the cited summary variant instead of failing (LSEG 2b7db9a2)"
   if (outcome.kind === "tailored") assert.deepEqual([outcome.refs.summary_variant, outcome.resume.summary], ["variant-ai", "Engineer building LLM features with TypeScript."]);
 });
 
-test("tailor header names the HELD title closest to the role applied for (S46, Teja 2026-11-24 14:55)", async () => {
+test("tailor header is the master's own headline, whatever the posting (Teja 2026-12-02 23:40, replaces S46)", async () => {
   // A senior-titled posting for an early-career candidate.
   const outcome = await tailorerReplying(greedyAnswer())({ ...POSTING, jobTitle: "Senior Backend Engineer II (Payments)" });
   // Stored.
   assert.equal(outcome.kind, "tailored", JSON.stringify(outcome));
-  // The header prints the held Backend title (never the posting's "Backend Engineer", a role never held), and the
-  // refs carry it for the rebuild. Was "Backend Engineer" under rule 5 (2026-11-08).
-  if (outcome.kind === "tailored") assert.deepEqual([outcome.resume.identity.headline, outcome.refs.headline_title], ["Backend Engineer Intern", "Backend Engineer Intern"]);
+  // Teja 2026-12-02 23:40: headline = master headline always, so the header prints the fixture master's own
+  // "Software Engineer" (S46 printed the held "Backend Engineer Intern"), and the refs carry it for the rebuild.
+  if (outcome.kind === "tailored") assert.deepEqual([outcome.resume.identity.headline, outcome.refs.headline_title], ["Software Engineer", "Software Engineer"]);
 });
 
 test("every tailored resume prints a summary: a missing one is the most JD-matched variant's own paragraph", () => {

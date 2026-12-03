@@ -170,21 +170,84 @@ test("an honest tailoring carries its raw refs for the Auditor", async () => {
   if (outcome.kind !== "tailored") return;
   // The raw ref-based output, before resolution. The Auditor's summary-ref check
   // (detector.ts:503) reads `tailor_refs` and could never fire while nothing kept these.
-  // Plus the header role title the tailor adds (S46, 2026-11-24: the master's HELD role, never the posting's title), so
-  // the rebuild prints it too. MASTER holds only "Backend Intern"; the posting's "Backend Engineer Intern" was never held.
-  assert.deepEqual(outcome.refs, { ...HONEST_TAILORING, headline_title: "Backend Intern" });
+  // Plus the header title the tailor adds so the rebuild prints it too. Teja 2026-12-02 23:40: headline = master
+  // headline always, so it is MASTER's own "Backend Engineer", not the held "Backend Intern" (S46) nor the posting's title.
+  assert.deepEqual(outcome.refs, { ...HONEST_TAILORING, headline_title: "Backend Engineer" });
 });
 
-test("S46: the header prints a HELD role, never the posting's title (live d1fc6656 printed 'Golang Software Engineer')", async () => {
+test("the header prints the MASTER headline always, never the posting's title (Teja 2026-12-02, replaces S46; live d1fc6656 printed 'Golang Software Engineer')", async () => {
   // The same honest answer; the posting's title is a role (and tech) MASTER never held.
   const outcome = await tailorerReturning(JSON.stringify(HONEST_TAILORING))({ ...POSTING, jobTitle: "Golang Software Engineer" });
   // Narrow for the compiler; a refusal here would be a different bug.
   assert.equal(outcome.kind, "tailored");
   // Narrowed.
   if (outcome.kind !== "tailored") return;
-  // The stored title is the master's own role (no held title shares a word with the posting), so the rebuild and the
-  // PDF print neither the Go claim nor a role never held (Teja 2026-11-24 14:55).
-  assert.equal(outcome.refs.headline_title, "Backend Intern");
+  // Teja 2026-12-02 23:40: headline = master headline always, so the stored title is MASTER's headline: the PDF never
+  // prints the posting's "Golang Software Engineer" (Teja 2026-11-24 14:55) and no longer prints a held intern title.
+  assert.equal(outcome.refs.headline_title, "Backend Engineer");
+  // And the resolved resume prints exactly that header: the refs and the page must agree, or the rebuild drifts.
+  assert.equal(outcome.resume.identity.headline, MASTER.identity.headline);
+});
+
+// A tailorer over MASTER with only its headline replaced: the headline edge cases below vary nothing else.
+function tailorerWithHeadline(headline: string | null) {
+  // Same honest answer and pin as the happy path, so any refusal is caused by the headline alone.
+  return createTailorer({ callLlm: () => Promise.resolve(JSON.stringify(HONEST_TAILORING)), master: { ...MASTER, identity: { ...MASTER.identity, headline } }, masterVersion: MASTER_VERSION });
+}
+
+test("EDGE: a blank or whitespace master headline never prints an empty header", async () => {
+  // Reachable: a hand-edited master or a PDF import that found no second line stores "" or spaces.
+  for (const headline of ["", "   "]) {
+    // The posting's title must not leak in as a fallback either.
+    const outcome = await tailorerWithHeadline(headline)({ ...POSTING, jobTitle: "Golang Software Engineer" });
+    // Since the 2026-12-03 trim a blank headline is ABSENT: the row tailors (one bad owner value must not refuse every row).
+    assert.equal(outcome.kind, "tailored", JSON.stringify(outcome));
+    // Narrowed.
+    if (outcome.kind !== "tailored") return;
+    // No headline_title is stored, so the rebuild never prints a blank override.
+    assert.equal(outcome.refs.headline_title, undefined);
+    // The owner value is carried AS HELD (validator rule), and it has no visible text, so the page shows no header words.
+    assert.equal((outcome.resume.identity.headline ?? "").trim(), "", `headline ${JSON.stringify(headline)} printed ${JSON.stringify(outcome.resume.identity.headline)}`);
+    // And never the posting's title (the S46 incident), whatever the outcome.
+    assert.ok(outcome.kind !== "tailored" || outcome.resume.identity.headline !== "Golang Software Engineer");
+  }
+});
+
+test("EDGE: a null master headline tailors with no header and no posting title", async () => {
+  // The contract allows null (profile-nodes.ts: headline string | null).
+  const outcome = await tailorerWithHeadline(null)({ ...POSTING, jobTitle: "Golang Software Engineer" });
+  // A missing headline is not a reason to refuse an otherwise honest tailoring.
+  assert.equal(outcome.kind, "tailored", JSON.stringify(outcome));
+  // Narrowed.
+  if (outcome.kind !== "tailored") return;
+  // No header at all (the renderer omits the div for null), and no headline_title stored for the rebuild to print.
+  assert.deepEqual([outcome.resume.identity.headline, outcome.refs.headline_title], [null, undefined]);
+});
+
+// Gate for the 2026-12-03 headline trim: ROLE_TITLE_SHAPE refuses "", spaces and padding, so before the trim ONE owner-data
+// shape refused EVERY tailoring. tailorer.ts now trims and treats blank as absent; this goes red if that is undone.
+test("EDGE: a blank or padded master headline does not refuse the whole tailoring", async () => {
+  // Blank, whitespace and padded: each a plausible stored value.
+  for (const headline of ["", "   ", " Backend Engineer "]) {
+    // The same honest answer.
+    const outcome = await tailorerWithHeadline(headline)(POSTING);
+    // Tailored, not refused over the header.
+    assert.equal(outcome.kind, "tailored", `${JSON.stringify(headline)}: ${JSON.stringify(outcome)}`);
+  }
+});
+
+test("EDGE: an empty job description still tailors (the posting body can scrape as nothing)", async () => {
+  // Empty and whitespace-only: both reach the tailor from a soft-200 or JS-only posting page.
+  for (const jobDescription of ["", "  \n "]) {
+    // The honest answer against no JD text.
+    const outcome = await tailorerReturning(JSON.stringify(HONEST_TAILORING))({ ...POSTING, jobDescription });
+    // Tailored: no JD means no JD-only skills and no ranking signal, not a crash or a refusal.
+    assert.equal(outcome.kind, "tailored", JSON.stringify(outcome));
+    // Narrowed.
+    if (outcome.kind !== "tailored") return;
+    // The master's only skill still prints (core/master fill does not need a JD).
+    assert.ok(outcome.refs.skills.some((s) => s.ref === "skill-node"));
+  }
 });
 
 test("a tailoring citing a ref absent from the master is refused, not thrown", async () => {
@@ -864,8 +927,8 @@ test("summary variant: a picked variant flows through the tailorer into the stor
   if (outcome.kind !== "tailored") return;
   // The pick is stored as held, so tailor_refs rebuilds this resume.
   assert.equal(outcome.refs.summary_variant, "variant-swe");
-  // The header names the HELD role (S46, 2026-11-24), over the variant's own headline.
-  assert.equal(outcome.resume.identity.headline, "Backend Intern");
+  // Teja 2026-12-02 23:40: headline = master headline always, so the master's headline beats the variant's own.
+  assert.equal(outcome.resume.identity.headline, "Backend Engineer");
 });
 
 // The control: a reply whose summary_variant is not a string is malformed, not quietly the default.
@@ -1253,12 +1316,12 @@ test("engine constants: >= 5 groups of up to 10 skills (Teja 2026-11-21 14:41), 
 });
 
 test("CORE: a profile's core skills ship even when the JD never names them and the model never picked them", () => {
-  // Tools core = Postman, Git, in a group of only 2 seats; the posting MENTIONS Jira, not them. Without the core rule the
-  // JD-named Jira and then master order (Jira, Slack) would take both seats, so this is red on revert. Jira sits OUTSIDE
-  // the requirements since S32 (2026-11-23): a REQUIRED Jira now outranks core (skills-must-have.test.ts pins that).
-  const { groups, shaped } = engine(["l-go"], "Tickets are tracked in Jira.\nRequirements:\n- Go", { ...EMPTY_PROFILE, groups: [{ category: "Tools", core: ["Postman", "Git"], min: 2, max: 2, order: 1 }] });
-  // Exactly the two core skills (core ships first; the JD fill only takes seats the core leaves).
-  assert.deepEqual([...(groups.get("Tools") ?? [])].sort(), ["Git", "Postman"], `Tools = ${groups.get("Tools")}`);
+  // Tools core = Postman, Git, in a group of 3 seats; the posting MENTIONS Jira, not them. Without the core rule master
+  // order (Jira, Slack, Git) would fill the seats after Jira, so this is red on revert: core still beats unranked filler.
+  // 2026-12-03 (JD-named first, orchestrator brief): a JD-named Jira now seats BEFORE unnamed core, so 3 seats = Jira + core.
+  const { groups, shaped } = engine(["l-go"], "Tickets are tracked in Jira.\nRequirements:\n- Go", { ...EMPTY_PROFILE, groups: [{ category: "Tools", core: ["Postman", "Git"], min: 3, max: 3, order: 1 }] });
+  // The JD-named skill plus both core skills; never Slack (unranked master filler).
+  assert.deepEqual([...(groups.get("Tools") ?? [])].sort(), ["Git", "Jira", "Postman"], `Tools = ${groups.get("Tools")}`);
   // Reported as added (never silent).
   assert.ok(shaped.added.includes("t-postman") && shaped.added.includes("t-git"));
 });

@@ -43,7 +43,7 @@ import { SKILL_PROFILE, type SkillProfile } from "./skill-profile.ts";
 import { postingText } from "./posting-text.ts";
 // The one-page rule: the same pure trimmer the web runs live after every edit.
 // The content rules: cap/top-up before the gate, the check after the fit, the cited-variant pick (2026-11-08).
-import { checkContentRules, enforceContentRules, pickCitedVariant, pickHeldTitle, type ContentRuleChange } from "./content-rules.ts";
+import { checkContentRules, enforceContentRules, pickCitedVariant, type ContentRuleChange } from "./content-rules.ts";
 import { fitToOnePage, PAGE_FIT_FLOORS, withoutTrimmed, type TrimItem } from "./page-trim.ts";
 // The contract, reached through this stream's single re-export module. Nothing here
 // redefines one of these — a redefined type does not fail, it drifts.
@@ -216,6 +216,32 @@ export function skillTwinKey(name: string): string {
   return key === "" ? name.toLowerCase() : key;
 }
 
+// The master name without its trailing parenthetical: "Maven (basic)" -> "Maven". WHY (2026-12-03 skills audit): the master
+// qualifies some names ("(basic)", "(Anthropic API)", "(LLD/HLD)") and Skill_Ranking lists the bare name, so a key built
+// from the full name never met its tier: "Maven (basic)" slipped past the JD-only gate on rows whose JD never says Maven.
+export function skillBaseName(name: string): string {
+  // Only a TRAILING "( ... )" is a qualifier; a name that is all parenthetical keeps itself (never the empty string).
+  const base = name.replace(/\s*\([^)]*\)\s*$/, "").trim();
+  // The bare name, or the original when stripping would leave nothing.
+  return base === "" ? name : base;
+}
+
+// True when a name-keyed tier set (never / jdOnly / priority) holds this skill by its full OR bare name. WHY: the tier
+// lists are Skill_Ranking spellings, the master adds qualifiers; matching either key closes that gap in both directions.
+function tierSetHas(set: ReadonlySet<string>, name: string): boolean {
+  // Full spelling first (exact list entries such as "Operating Systems (OS)"), then the qualifier-free spelling.
+  return set.has(skillTwinKey(name)) || set.has(skillTwinKey(skillBaseName(name)));
+}
+
+// A skill's JD aliases, looked up case-insensitively. WHY: master v54 spells "SKILL.md / Claude Skills & Plugins" while the
+// profile keys "... skills & plugins"; an exact-key lookup silently lost every alias of that skill.
+function aliasesOf(profile: SkillProfile, name: string): readonly string[] {
+  // The lowercase name, compared against each lowercase profile key.
+  const lower = name.toLowerCase();
+  // Every alias list whose key names this skill (normally one).
+  return Object.entries(profile.aliases).filter(([key]) => key.toLowerCase() === lower).flatMap(([, list]) => list);
+}
+
 // Decides the skills section; returns the profile plus the refs it added and dropped, in order.
 // `profile` defaults to the live SKILL_PROFILE; tests pass their own so each rule is pinned by data they control.
 export function shapeSkillGroups(tailored: TailoredProfile, master: MasterProfile, jobDescription: string, profile: SkillProfile = SKILL_PROFILE): { readonly profile: TailoredProfile; readonly added: readonly string[]; readonly dropped: readonly string[] } {
@@ -242,8 +268,11 @@ export function shapeSkillGroups(tailored: TailoredProfile, master: MasterProfil
   const tierOf = (skill: { readonly name: string; readonly category: string }): JdTier | null => jdTierOf([
     // The master spelling (alias-aware through the vocabulary: "Postgres" credits PostgreSQL).
     skill.name,
-    // How JDs say it differently ("data structures" for DSA).
-    ...(profile.aliases[skill.name] ?? []),
+    // The qualifier-free spelling ("Maven" for "Maven (basic)", "Claude API" for "Claude API (Anthropic API)"): a JD names
+    // the bare skill, so without it a JD-only skill the posting DOES ask for stayed unseated (Spring Boot / Claude API audit).
+    ...(skillBaseName(skill.name) === skill.name ? [] : [skillBaseName(skill.name)]),
+    // How JDs say it differently ("data structures" for DSA), case-insensitive so a master re-capitalisation keeps them.
+    ...aliasesOf(profile, skill.name),
     // An AI vocabulary term the posting names, when it sits inside this AI skill's name.
     ...(skill.category === aiCategory ? jdAiTerms.filter((term) => keywordAppearsIn(term, skill.name)) : []),
   ], jd);
@@ -254,11 +283,13 @@ export function shapeSkillGroups(tailored: TailoredProfile, master: MasterProfil
   // Skill_Ranking tiers by twin key: P1 then P2; a name in neither ranks after both. Name-keyed, not per group, because
   // the master files some ranked skills under another category (R in Data Science, Linux in Tools).
   const tierRank = new Map([...(profile.priority2 ?? []).map((n) => [skillTwinKey(n), 1] as const), ...(profile.priority1 ?? []).map((n) => [skillTwinKey(n), 0] as const)]);
-  // A skill's ranking tier for the fill and display sorts (0 = P1, 1 = P2, 2 = unranked).
-  const prio = (skill: { readonly name: string }): number => tierRank.get(skillTwinKey(skill.name)) ?? 2;
+  // A skill's ranking tier for the fill and display sorts (0 = P1, 1 = P2, 2 = unranked). Full name first, then the bare
+  // name, so "Maven (basic)" ranks as "Maven" would (the qualifier is the master's, not the ranking's).
+  const prio = (skill: { readonly name: string }): number => tierRank.get(skillTwinKey(skill.name)) ?? tierRank.get(skillTwinKey(skillBaseName(skill.name))) ?? 2;
   // The master skills that may ship at all: not never-listed, not the dropped spelling of a twin the master also holds,
-  // and not a JD-only skill the posting never names (weight 0 after aliases): Teja's "only if the JD asks".
-  const eligible = master.skills.filter((s) => !never.has(skillTwinKey(s.name)) && !(jdOnly.has(skillTwinKey(s.name)) && weightOf(s) === 0) && !(twinKeep.has(s.name) && master.skills.some((k) => k.name === twinKeep.get(s.name) && k.category === s.category)));
+  // and not a JD-only skill the posting never names (weight 0 after aliases): Teja's "only if the JD asks". Both tier sets
+  // match the bare name too (tierSetHas), so a qualified master spelling can no longer bypass them (Maven (basic), 2026-12-03).
+  const eligible = master.skills.filter((s) => !tierSetHas(never, s.name) && !(tierSetHas(jdOnly, s.name) && weightOf(s) === 0) && !(twinKeep.has(s.name) && master.skills.some((k) => k.name === twinKeep.get(s.name) && k.category === s.category)));
   // Per group: how much of the posting it covers, tier-weighted.
   const coverage = new Map(categories.map((c) => [c, eligible.filter((s) => s.category === c).reduce((sum, s) => sum + weightOf(s), 0)]));
   // The groups the model picked a resolvable skill in. An unresolved ref belongs to no group; it is kept below so the
@@ -283,11 +314,26 @@ export function shapeSkillGroups(tailored: TailoredProfile, master: MasterProfil
   // The fill: the next best uncovered groups, in the same ranking (model's, then profile order, then master).
   const filler = ranked.filter((c) => !covered.includes(c)).slice(0, Math.max(0, SKILLS_MAX_GROUPS - covered.length));
   // The groups in page order, capped at SKILLS_MAX_GROUPS.
-  const seated0 = [...covered, ...filler].slice(0, SKILLS_MAX_GROUPS);
-  // The AI group always holds a seat when the master has one: where coverage put it, else the last seat. Must-have groups rank
-  // first (S32), so the last seat goes to a group holding no must-have whenever one is seated; only 7 must-have groups plus
-  // an uncovered AI group (AI >= 5 is also Teja's ruling) cannot all fit, and then the last must-have group yields.
-  const seated = seatable.includes(aiCategory) && !seated0.includes(aiCategory) ? [...seated0.slice(0, SKILLS_MAX_GROUPS - 1), aiCategory] : seated0;
+  const base = [...covered, ...filler].slice(0, SKILLS_MAX_GROUPS);
+  // MUST-HAVE OVERFLOW (2026-12-03, AiPrise SE I failed S32 with 8 must-have groups): a must-have group never loses its seat
+  // to the cap. It is appended after the 7 as a LEAN group (see `lean` below), because S32 says a JD must-have the master
+  // holds is never dropped. Only must-have groups may overflow; a merely covered or filler group still stops at 7.
+  const overflow = ranked.filter((c) => holdsRequired.has(c) && !base.includes(c));
+  // The groups in page order: the 7, then any must-have group they could not hold.
+  const seated0 = [...base, ...overflow];
+  // The AI group always holds a seat when the master has one (Teja 2026-11-10). It now takes the seat of the LAST group that
+  // holds no must-have; when every seat holds a must-have, AI is appended instead, so a must-have group never yields to it.
+  const lastOptional = [...seated0].reverse().find((c) => !holdsRequired.has(c));
+  // Seated groups with AI placed: already in, swapped for the last optional group, or appended after the must-haves.
+  const seated = !seatable.includes(aiCategory) || seated0.includes(aiCategory) ? seated0 : lastOptional !== undefined ? seated0.map((c) => (c === lastOptional ? aiCategory : c)) : [...seated0, aiCategory];
+  // LEAN groups: every seat past SKILLS_MAX_GROUPS. Each prints ONE line (its JD-named skills first), so an overflow seat
+  // costs at most one line of height; the bullets' page trim (page-trim.ts) absorbs it, keeping the resume one page.
+  // ponytail: extra one-line groups instead of merging two groups under one heading. A merge needs the validator
+  // (validator.ts:742 forces each skill's master category) and the renderer to accept a display category; do that if the
+  // overflow lines ever cost a page.
+  // AI is never lean: it must keep >= PAGE_FIT_FLOORS.minAiSkills (5, Teja 2026-11-10), which a one-line JD-only group
+  // could break; when AI is the appended seat, it keeps its normal floor.
+  const lean = new Set(seated.slice(SKILLS_MAX_GROUPS).filter((c) => c !== aiCategory));
   // The model's resolvable picks, by ref: a seat tie-break after core and the JD.
   const picked = new Set(tailored.skills.filter(({ ref }) => byId.has(ref)).map(({ ref }) => ref));
   // The refs seated, group by group in page order, each group already in display order.
@@ -310,18 +356,22 @@ export function shapeSkillGroups(tailored: TailoredProfile, master: MasterProfil
     // P2"), then the model's picks, then master order.
     const rest = eligible.filter((s) => s.category === category && !coreRank.has(s.id)).sort((a, b) =>
       weightOf(b) - weightOf(a) || prio(a) - prio(b) || Number(picked.has(b.id)) - Number(picked.has(a.id)) || (masterIndex.get(a.id) ?? 0) - (masterIndex.get(b.id) ?? 0));
-    // SELECTION order: must-haves first (S32: never dropped for a core name), then core (Teja: "each group ships a fixed
-    // core, then fills ... with JD-ranked master skills"), then the JD-ranked rest. Array sort is stable, so each part
-    // keeps its own order; when the group is full, the least JD-relevant names are the ones left out.
-    const candidates = [...core, ...rest].sort((a, b) => Number(isRequired(b)) - Number(isRequired(a)));
+    // SELECTION order (Teja's Skill_Ranking order, 2026-12-03): every JD-named skill first, by JD tier (required >
+    // preferred > mentioned), so a confirmed skill the posting names is seated before any unnamed Keep (Claude API, MCP,
+    // Spring Boot and Debugging were lost behind 6-11 unnamed Keep names); then the unnamed Keep core in profile order;
+    // then the unnamed rest (P1, P2, unranked, already sorted so). Array sort is stable, so each part keeps its own order.
+    const named = [...core, ...rest].filter((s) => weightOf(s) > 0).sort((a, b) => weightOf(b) - weightOf(a));
+    // The candidates: named, then the core and rest that the JD does not name.
+    const candidates = [...named, ...core.filter((s) => weightOf(s) === 0), ...rest.filter((s) => weightOf(s) === 0)];
     // One spelling per canonical term (vocabulary twins such as "Express.js" / "express js"), first in selection order.
     const keys = new Set<string>();
     // Filtered in selection order.
     const unique = candidates.filter((s) => { const k = skillTwinKey(s.name); if (keys.has(k)) return false; keys.add(k); return true; });
     // The group's names in selection order: the order both the floor and the fill take them in.
     const ranked = unique.map((s) => s.name);
-    // The group's floor: 6 (2026-11-24) or a higher row min, capped at what the master supplies and the row's own max.
-    const floor = Math.min(Math.max(SKILLS_PER_GROUP_MIN, row?.min ?? 0), unique.length, max);
+    // The group's floor: 6 (2026-11-24) or a higher row min, capped at what the master supplies and the row's own max. A
+    // LEAN (overflow) group's floor is only its JD-named skills (at least 1): it exists to print the must-haves, nothing more.
+    const floor = lean.has(category) ? Math.min(Math.max(1, unique.filter((s) => weightOf(s) > 0).length), unique.length, max) : Math.min(Math.max(SKILLS_PER_GROUP_MIN, row?.min ?? 0), unique.length, max);
     // FLOOR FIRST: the first `floor` names in selection order, within the two-line block (a name that would add a third
     // line is skipped for a later one, so a long name never costs the group its floor).
     let names = fillSkillLines(category, ranked, floor);
@@ -332,7 +382,8 @@ export function shapeSkillGroups(tailored: TailoredProfile, master: MasterProfil
       // The same two-line rule; the seated names already fit, so they stay.
       names = fillSkillLines(category, [...names, ...spare], floor);
     }
-    // THE LINE the floor ended on: the most lines it prints on at any rung (1, or 2 when six long names wrap).
+    // THE LINE the floor ended on: the most lines it prints on at any rung (1, or 2 when six long names wrap). A LEAN group
+    // is held to its floor's lines too, which for its few JD-named names is one: the overflow seat adds one line at most.
     const lines = Math.max(1, ...TYPOGRAPHY_LADDER.map((_, index) => skillGroupLineCount(category, names, index)));
     // FILL THAT LINE: the next names in selection order (must-haves, core, then JD-ranked) while the group stays on those
     // lines at every rung; one that would wrap is skipped for a shorter later one. The floor's names lead, so they stay.
@@ -692,7 +743,12 @@ export function createTailorer(deps: TailorDeps): Tailorer {
     // held title closest to the job title, never the job's own title (rule 5 of 2026-11-08 printed it, so live rows read
     // "Golang Software Engineer"). Stored in the refs so the rebuild prints the same title. Null only for a master with
     // no printable held role: the refs stay as they were and the headline falls back to the owner's own words.
-    const roleTitle = pickHeldTitle(input.jobTitle, deps.master);
+    // Teja 2026-12-02 23:40: headline = master headline always ("Full Stack AI Engineer" in master v54), whatever the
+    // job, so S46's held-title pick (pickHeldTitle, still exported and tested in content-rules.ts) no longer sets it.
+    // Set as headline_title so it also beats a picked variant's headline and the stored refs rebuild the same header.
+    // Trimmed, and blank counts as absent (2026-12-03): copied raw, a padded or blank master headline failed the
+    // validator's ROLE_TITLE_SHAPE and refused EVERY row; absent keeps the owner's own headline fallback instead.
+    const roleTitle = deps.master.identity.headline?.trim() || null;
     // The profile the gate sees and the row stores.
     const tailored: TailoredProfile = roleTitle === null ? enforced : { ...enforced, headline_title: roleTitle };
 

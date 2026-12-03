@@ -140,9 +140,18 @@ export const SKILL_PROFILE: SkillProfile = {
     "LLM/SLM API Integration": ["LLM", "LLMs", "large language model", "OpenAI API"],
     "Unit Testing": ["unit test", "unit tests", "unit testing"],
     "Swagger/OpenAPI": ["Swagger", "OpenAPI"],
-    "Debugging & Troubleshooting": ["debugging", "troubleshooting"],
+    // "debug" / "troubleshoot" added 2026-12-03: JDs say "debug issues", and 15 of 22 JDs naming it lost the skill.
+    "Debugging & Troubleshooting": ["debugging", "troubleshooting", "debug", "troubleshoot"],
     "Observability": ["observability", "logging", "tracing"],
     "Caching": ["caching", "cache"],
     "Machine learning": ["machine learning", "ML"],
+    // 2026-12-03 skills audit: 10 of 10 JDs naming Claude / Anthropic printed no "Claude API". The bare "Claude API" also
+    // comes from the qualifier strip (tailorer.ts skillBaseName); these cover "Anthropic" and a plain "Claude".
+    // ponytail: "Claude" also matches a JD that only says "Claude Code"; accepted, the skill is confirmed (Teja 2026-11-24).
+    "Claude API (Anthropic API)": ["Anthropic API", "Anthropic", "Claude"],
+    // Same audit: 6 of 6 JDs saying "MCP" printed no "MCP Integrations" (the full name never appears in a posting).
+    "MCP Integrations": ["MCP", "Model Context Protocol"],
+    // Same audit; the key matches the master case-insensitively (aliasesOf), so v54's "Claude Skills & Plugins" still hits.
+    "SKILL.md / Claude skills & plugins": ["SKILL.md", "Claude skills", "Claude plugins", "Agent Skills"],
   },
 };
