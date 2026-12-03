@@ -1,9 +1,11 @@
 // Scout-ATS — Edge Function Entrypoint
 //
 // Polls registered company boards from `company_watchlist` using dedicated ATS
-// adapters (Greenhouse, Lever, Ashby, SmartRecruiters — the last one paged).
-// Deduplicates postings by canonical fingerprint into `public.jobs`, creates initial
-// `public.applications` records at status `discovered`, and updates polling telemetry.
+// adapters (Greenhouse, Lever, Ashby, Workday). SmartRecruiters is OFF since the 2026-11-01 robots ruling
+// (its robots.txt disallows everything); the SR branches below stay only for rows already stored.
+// Deduplicates postings by canonical fingerprint into `public.jobs`, screens each new posting on insert
+// (`public.applications` at `passed_filters` or `dropped_filter`; `discovered` only when screening could not
+// run), and updates polling telemetry.
 
 // Caller authentication FIRST, then the app-user sign-in (W15); this function is browser-invoked.
 import { createAuthorizedAppUserClient } from "../_shared/db/client.ts";
@@ -44,10 +46,10 @@ import { evaluateBoardIdentity } from "../_shared/ats/identity.ts";
 // Drift #2 (2026-11-21): Workday/iCIMS requests are paced 1 s apart, so a paced board that cannot finish before the
 // deadline is skipped (resumes next Scan) instead of pushing the run past the wall clock.
 import { pacedBoardSkip } from "./paced-budget.ts";
-// The blanking guard. Splits one batch into the fewest upserts that cannot let an
-// omitted field overwrite a stored one — see _shared/screen/upsert-plan.ts for why
-// stripping nulls per row does NOT work.
-import { planJobUpsertGroups } from "../_shared/screen/upsert-plan.ts";
+// The one jobs persist loop both scouts call (D5, 2026-11-23). It owns the blanking guard
+// (_shared/screen/upsert-plan.ts) and the Workday description fill, which used to be wired here inline.
+// And the watchlist success record, the one rule that resets consecutive_failures, shared the same way.
+import { persistJobBatch, watchlistPollUpdate } from "../_shared/scout/persist-jobs.ts";
 // The screener glue. This import is the entire point of the parcel: before it, the
 // deterministic cascade had no caller anywhere in the repo.
 import { planScreenedApplications } from "../_shared/screen/screen-batch.ts";
@@ -60,8 +62,9 @@ import { withRuleWarnings } from "../_shared/screen/run-summary.ts";
 import { addInsertedApplications, newApplicationsReport, newApplicationTally } from "./new-applications.ts";
 import type { AtsProvider, JobInsert } from "../_shared/contracts/shared-types.ts";
 // The Workday detail read (2026-11-05): the list endpoint carries no description, so new
-// title-passing Workday rows get theirs from the detail endpoint before they are stored.
-import { fillWorkdayDescriptions, newWorkdayDetailRun, WORKDAY_DETAIL_CAP, worthDetailRead, type WorkdayDetailRun } from "../_shared/scout/workday-detail.ts";
+// title-passing Workday rows get theirs from the detail endpoint before they are stored. The run is
+// built here; the fill itself happens inside persistJobBatch, on exactly the batch's new rows.
+import { newWorkdayDetailRun, WORKDAY_DETAIL_CAP, worthDetailRead, type WorkdayDetailRun } from "../_shared/scout/workday-detail.ts";
 // Queue liveness (2026-11-07): a queue row that left its board is confirmed closed on the same poll,
 // so Teja never approves or applies to a dead posting (the 14-day backlog wait does not apply to it).
 import { checkPosting, postingCheckUrl, queueApplicationIds, queueCandidates, QUEUE_LIVENESS_CAP, type QueueSnapshotJob } from "../_shared/scout/queue-liveness.ts";
@@ -960,89 +963,28 @@ Deno.serve(withCors(async (req: Request): Promise<Response> => {
         // Rows alone, for the planner and the fallback lookup.
         const batch: JobInsert[] = slice.map((p) => p.row);
 
-        // WHICH OF THESE ALREADY EXIST, and when were they first seen? Read BEFORE writing
-        // so `first_seen_at` is write-once. The old single upsert built every row with
-        // `firstSeenAt: now`, so on every poll an undated job's `posted_at` and its
-        // source_refs `first_seen_at` were reset to the poll time — the staleness rule
-        // (retired 2026-11-10; age no longer drops a job) never saw it age — and
-        // `seen_count` never moved off 1. Write-once is still right: `posted_at` is shown
-        // to the user and must say when the job was first seen, not when it was last polled.
-        const { data: storedRows, error: storedError } = await db
-          .from("jobs")
-          .select("id, fingerprint, first_seen_at, seen_count")
-          .in("fingerprint", batch.map((row) => row.fingerprint));
-        // An unreadable lookup would make every job look new; fail the board instead.
-        if (storedError) throw new Error(`jobs lookup failed: ${storedError.message}`);
-        // fingerprint -> stored sighting facts.
-        const storedByFingerprint = new Map(
-          (storedRows ?? []).map((r: { id: string; fingerprint: string; first_seen_at: string; seen_count: number }) => [r.fingerprint, r]),
+        // THE ONE PERSIST LOOP (D5, 2026-11-23): look up stored fingerprints, insert the new rows (Workday
+        // descriptions filled first), refresh the re-sighted ones against their STORED first sighting, then
+        // resolve raced ids. It used to be written out here AND in the worker CLI; both now call
+        // _shared/scout/persist-jobs.ts, so a fix lands once. Each posting travels with its rebuild hook,
+        // because a re-sighted row is rebuilt with the stored first_seen_at, which needs the posting.
+        const persisted = await persistJobBatch(
+          // The signed-in, RLS-bound client; the shared loop takes any `from()` structurally.
+          db,
+          // Row as built now, plus how to rebuild it against a stored first sighting.
+          slice.map((p) => ({ row: p.row, rebuild: (firstSeenAt: Date) => toJobInsert(p.posting, adapter, { ...context, firstSeenAt }) })),
+          // The sighting clock for last_seen_at.
+          now,
+          // This run's Workday detail reads; null here means none, which the shared loop spells undefined.
+          workdayRun ?? undefined,
         );
-
+        // Any failed write fails the board, as before: the catch below records it and the next poll retries.
+        // The shared loop finishes its remaining groups before reporting, where the old inline copy stopped at
+        // the first failure; the applications insert below still never runs for a failed batch.
+        if (persisted.errors.length > 0) throw new Error(`jobs write failed: ${persisted.errors.join("; ")}`);
         // Fingerprint -> job id, because the applications rows have to link to the job
         // AND the screener needs the row the id came from.
-        const jobIdByFingerprint = new Map<string, string>();
-        // Existing rows already have their id.
-        for (const stored of storedByFingerprint.values()) jobIdByFingerprint.set(stored.fingerprint, stored.id);
-
-        // NEW ROWS: insert-only. `ignoreDuplicates` means a row that appeared between the
-        // lookup and this write (a concurrent run) is left alone rather than overwritten
-        // with a fresh first sighting. `first_seen_at` takes its column default.
-        const newRows = slice.filter((p) => !storedByFingerprint.has(p.row.fingerprint)).map((p) => p.row);
-        // NEW Workday rows get their description here: after "which rows are new" (a re-sighted
-        // posting is never re-read) and before the insert, so the text is stored and the screener
-        // below reads the same row objects. Every other row is left untouched by the fill.
-        if (workdayRun !== null) await fillWorkdayDescriptions(newRows, workdayRun);
-        // ONE UPSERT PER DISTINCT KEY-SET, not one per batch. postgrest-js sends the
-        // UNION of keys across the whole array as `columns=`, so a single request cannot
-        // express "this row omits description_raw but that one sets it". See
-        // _shared/screen/upsert-plan.ts.
-        for (const group of planJobUpsertGroups(newRows)) {
-          const { data: insertedJobs, error: insertError } = await db
-            .from("jobs")
-            .upsert(group, { onConflict: "user_id,fingerprint", ignoreDuplicates: true })
-            .select("id, fingerprint");
-          // A failed write is a failed board, never a healthy one.
-          if (insertError) throw new Error(`jobs insert failed: ${insertError.message}`);
-          // Only rows actually inserted come back.
-          for (const job of insertedJobs ?? []) jobIdByFingerprint.set(job.fingerprint, job.id);
-        }
-
-        // EXISTING ROWS: rebuilt with their stored first sighting, so the derived
-        // `posted_at` and the source_refs `first_seen_at` keep their original value.
-        // `first_seen_at` itself is never in the payload, so the upsert cannot touch it.
-        const resighted = await Promise.all(
-          slice
-            .filter((p) => storedByFingerprint.has(p.row.fingerprint))
-            .map(async (p) => {
-              // Narrowed by the filter.
-              const stored = storedByFingerprint.get(p.row.fingerprint)!;
-              // Same posting, same board, original first sighting.
-              const row = await toJobInsert(p.posting, adapter, { ...context, firstSeenAt: new Date(stored.first_seen_at) });
-              // ponytail: read-then-write increment; two concurrent polls of one board can
-              // lose a count. An RPC doing `seen_count = seen_count + 1` fixes it.
-              return { ...row, seen_count: stored.seen_count + 1, last_seen_at: now.toISOString() };
-            }),
-        );
-        // Same blanking guard as the insert path.
-        for (const group of planJobUpsertGroups(resighted)) {
-          const { error: updateError } = await db
-            .from("jobs")
-            .upsert(group, { onConflict: "user_id,fingerprint", ignoreDuplicates: false });
-          // A failed refresh is a failed board.
-          if (updateError) throw new Error(`jobs refresh failed: ${updateError.message}`);
-        }
-
-        // Fallback for rows inserted by a concurrent run between our lookup and insert.
-        const missing = batch.filter((row) => !jobIdByFingerprint.has(row.fingerprint)).map((row) => row.fingerprint);
-        if (missing.length > 0) {
-          const { data: existingJobs, error: existingError } = await db
-            .from("jobs")
-            .select("id, fingerprint")
-            .in("fingerprint", missing);
-          // Unresolvable ids would silently drop applications; fail the board.
-          if (existingError) throw new Error(`jobs fallback lookup failed: ${existingError.message}`);
-          for (const job of existingJobs ?? []) jobIdByFingerprint.set(job.fingerprint, job.id);
-        }
+        const jobIdByFingerprint = persisted.idByFingerprint;
 
         // Pair each persisted job with the row it was built from. Rows whose id could not
         // be resolved are skipped rather than guessed at.
@@ -1119,14 +1061,12 @@ Deno.serve(withCors(async (req: Request): Promise<Response> => {
       // Update watchlist success telemetry. Checked: a board whose success record did
       // not land would be re-polled as "never polled" and its cold-start guard re-armed.
       const { error: watchlistError } = await db
+        // The board's own watchlist row.
         .from("company_watchlist")
-        .update({
-          poll_count: (board.poll_count || 0) + 1,
-          first_polled_at: board.first_polled_at || now.toISOString(),
-          last_polled_at: now.toISOString(),
-          last_poll_job_count: parseResult.postings.length,
-          consecutive_failures: 0,
-        })
+        // The shared success record (D5): the same five fields the worker writes. No errors are passed
+        // because a failed jobs or applications write already threw to the board's catch.
+        .update(watchlistPollUpdate(board, [], parseResult.postings.length, now))
+        // This board only.
         .eq("id", board.id);
       // Reported as a failed board by the catch below.
       if (watchlistError) throw new Error(`watchlist update failed: ${watchlistError.message}`);

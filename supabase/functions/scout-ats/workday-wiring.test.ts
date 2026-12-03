@@ -17,6 +17,8 @@ import { readFileSync } from "node:fs";
 
 // index.ts beside this file.
 const source = readFileSync(new URL("./index.ts", import.meta.url), "utf8");
+// The shared persist loop, where the fill has lived since D5 (2026-11-23) moved it out of index.ts.
+const persistSource = readFileSync(new URL("../_shared/scout/persist-jobs.ts", import.meta.url), "utf8");
 
 // The first offset of `needle`, asserting it exists so a renamed anchor fails here, not silently.
 function at(needle: string): number {
@@ -29,20 +31,31 @@ function at(needle: string): number {
 }
 
 describe("scout-ats: Workday detail read wiring", () => {
-  it("imports the run and the fill from the shared module", () => {
-    // Both names, from the one module that owns the cap, pacing and parse.
-    assert.match(source, /import \{[^}]*fillWorkdayDescriptions[^}]*newWorkdayDetailRun[^}]*\} from "\.\.\/_shared\/scout\/workday-detail\.ts"/);
+  it("builds the run from the shared module and hands it to the shared persist loop", () => {
+    // The run, from the one module that owns the cap, pacing and parse.
+    assert.match(source, /import \{[^}]*newWorkdayDetailRun[^}]*\} from "\.\.\/_shared\/scout\/workday-detail\.ts"/);
+    // Passed into persistJobBatch, which does the fill (D5): a run built but never passed reads nothing.
+    assert.match(source, /await persistJobBatch\([\s\S]*?workdayRun \?\? undefined,\s*\)/);
   });
 
-  it("fills the NEW rows after they are known and before the jobs upsert", () => {
+  it("the shared loop fills the NEW rows after they are known and before the jobs insert", () => {
+    // The first offset of a needle in the shared loop, asserting it exists.
+    const inPersist = (needle: string): number => {
+      // indexOf, so the needle is literal text.
+      const index = persistSource.indexOf(needle);
+      // A renamed anchor fails here, named.
+      assert.ok(index >= 0, `persist-jobs.ts no longer contains: ${needle}`);
+      // Found.
+      return index;
+    };
     // Where the batch's new rows are decided.
-    const known = at("const newRows = ");
+    const known = inPersist("const fresh = ");
     // The fill call on exactly those rows.
-    const fill = at("await fillWorkdayDescriptions(newRows, workdayRun)");
+    const fill = inPersist("await fillWorkdayDescriptions(fresh, workdayRun)");
     // The jobs insert of those rows.
-    const upsert = at("planJobUpsertGroups(newRows)");
+    const upsert = inPersist("planJobUpsertGroups(fresh)");
     // Order: new rows known, then filled, then stored.
-    assert.ok(known < fill && fill < upsert, `order wrong: newRows@${known}, fill@${fill}, upsert@${upsert}`);
+    assert.ok(known < fill && fill < upsert, `order wrong: fresh@${known}, fill@${fill}, upsert@${upsert}`);
   });
 
   it("reads every posting the title-only tech gate does not definitely drop", () => {
