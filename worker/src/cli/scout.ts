@@ -3,13 +3,15 @@
 // Polls registered company boards in `public.company_watchlist` using native ATS
 // adapters (every provider `supportedProviders()` lists), reading every page of a
 // paginated board.
-// Deduplicates postings into `public.jobs` and seeds initial `public.applications`
-// rows in status 'discovered'.
+// Deduplicates postings into `public.jobs` and seeds `public.applications` rows already
+// screened: 'passed_filters' or 'dropped_filter' (planScreenedApplications below). Only when the
+// screener context cannot load does a row land unscreened at 'discovered' (the fallback in main()).
 
 import { createClient } from '@supabase/supabase-js';
 import { getAdapter, supportedProviders, toJobInsert, type JobInsertContext } from '../../../supabase/functions/_shared/ats/registry.ts';
 // The screener glue, shared with the Edge Function rather than duplicated. THIS FILE IS
-// THE ONE ON CRON (.github/workflows/scout.yml:61 -> package.json:13), so this import is
+// THE ONE ON CRON (scout.yml step `pnpm --filter '@applyy/worker' run scout` -> worker/package.json
+// script `scout`), so this import is
 // what actually puts the cascade in front of Teja's queue.
 import { planScreenedApplications } from '../../../supabase/functions/_shared/screen/screen-batch.ts';
 // The Screener's database context, and the adapter that fetches it.

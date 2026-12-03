@@ -1,15 +1,16 @@
 /* Mark applied / Failed on the Manual apply kit card (/manual-apply) in a real browser, 2026-11-05.
  *
  * WHY A BROWSER TEST ON TOP OF manualApplyResolve.test.ts. The static test proves the buttons render; this
- * proves the page: the click arms the inline confirm (never a browser dialog), Confirm sends exactly one
- * advance_application_status as human from `approved` with the row's stamp verbatim, and the page re-reads
- * so the resolved card leaves. It serves the e2e bundle (dist/, `vite build --mode e2e`) and answers every
+ * proves the page: since S6 (2026-11-21, Teja: "marking applied is ONE click everywhere, no confirm steps")
+ * the "I applied" click itself sends exactly one advance_application_status as human from `approved` with the
+ * row's stamp verbatim, with no confirm step and never a browser dialog, and the page re-reads so the resolved
+ * card leaves. It serves the e2e bundle (dist/, `vite build --mode e2e`) and answers every
  * Supabase call locally, so a click here can never reach the live database.
  *
  * FIXTURE MIRRORS LIVE (2026-11-05 12:06 IST): the open kit rows are all at `approved` (4 live), none in the
  * manual-action lanes (0 live). One approved row and one applying row are enough to pin both card shapes.
  *
- * RED-ON-REVERT: dropping the card's RecoveryMoves (or the two approved edges from status-flow.ts) fails
+ * RED-ON-REVERT: dropping the card's RecoveryMoves (or the two approved edges from packages/shared-types/src/status-flow.ts) fails
  * test 1 at the missing "Failed / skip" / "I applied" button; hard-coding p_detail.source back to
  * 'health_recovery' fails test 1 at the RPC body. */
 

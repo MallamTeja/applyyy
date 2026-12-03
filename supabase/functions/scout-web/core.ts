@@ -328,7 +328,7 @@ export class UpstreamUnavailableError extends Error {
 export interface WatchlistName {
   // The human-entered employer name scout-ats uses for the same board.
   readonly companyName: string;
-  // The slug the blocklist and weekly cap join on.
+  // The slug the blocklist joins on (the per-company weekly cap was removed 2026-11-10).
   readonly companySlug: string;
 }
 

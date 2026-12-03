@@ -42,7 +42,7 @@ Who calls it (regenerate with
 |---|---|---|
 | Web approval preview | `apps/web/src/features/resume-preview/renderPreview.ts` | `renderResumeHtml`, then reads the picked rung |
 | Web edit gate | `apps/web/src/features/approval/pageFitEdit.ts` | `fitToOnePage` from the tailor's trimmer, which calls `fitsOnePage` |
-| Tailor (Deno edge function) | `supabase/functions/_shared/tailor/page-trim.ts:27` | `fitsOnePage` |
+| Tailor (Deno edge function) | `supabase/functions/_shared/tailor/page-trim.ts` (its `fitsOnePage` import) | `fitsOnePage` |
 | Worker PDF | `worker/src/render-resume-pdf.ts` | `renderResumeHtml` |
 | Worker page-count CLI | `worker/src/cli/resume-pages.ts` | `renderResumeHtml`, `fitsOnePage`, `pickStepIndex` |
 
@@ -73,7 +73,7 @@ ref or format a date even by accident. Both capabilities were removed from the
 type rather than merely avoided in the code.
 
 The renderer imports `shared-types` by **relative path**
-(`src/render-resume-html.ts:49`), not by the bare package name. Reason: the Deno
+(the `../../shared-types/src/index.ts` import in `src/render-resume-html.ts`), not by the bare package name. Reason: the Deno
 tailor imports this renderer, and `supabase/functions/deno.json` has no import-map
 entry for `@applyy/shared-types`. A relative path resolves the same file in Node,
 Deno and Vite with no import-map change.
@@ -92,9 +92,9 @@ The rule is enforced in three places. Each owns one part:
 
 | Step | Owner | What it does |
 |---|---|---|
-| 1. Shrink the type | This package, inside `renderResumeHtml` | Picks the widest typography rung that fits (`src/render-resume-html.ts:520`) |
+| 1. Shrink the type | This package, inside `renderResumeHtml` | Picks the widest typography rung that fits (`pickStepIndex` from `src/page-fit.ts`, called in `renderResumeHtml`) |
 | 2. Remove content | `supabase/functions/_shared/tailor/page-trim.ts` (`fitToOnePage`) | Runs only when even the minimum rung overflows. Called by the tailor and by the web edit gate |
-| 3. Refuse to send | `worker/src/render-resume-pdf.ts:109` | Counts the real PDF pages and throws `ResumeNotOnePageError` if the count is not 1 |
+| 3. Refuse to send | `worker/src/render-resume-pdf.ts` (`renderResumePdf`) | Counts the real PDF pages and throws `ResumeNotOnePageError` if the count is not 1 |
 
 ### Why the step is picked inside the renderer
 
@@ -137,7 +137,7 @@ Rules the ladder keeps:
   rule only when it is not 1.
 
 The web preview shows the hint "Fitted to one page (smaller type)" only when the
-picked rung has `fontScale < 1` (`apps/web/src/features/resume-preview/renderPreview.ts:65`,
+picked rung has `fontScale < 1` (`smallerType` in `buildResumePreview`, `apps/web/src/features/resume-preview/renderPreview.ts`,
 added in `2936e8c`). Spacing-only rungs do not trigger it.
 
 ### `fitsOnePage`: the question the trimmer asks
@@ -212,7 +212,7 @@ const bytes = await page.pdf({
 });
 ```
 
-The stylesheet declares `@page { size: A4; margin: 14mm }` (`src/print-styles.ts:33`),
+The stylesheet declares `@page { size: A4; margin: 14mm }` (the `@page` rule in `src/print-styles.ts`),
 and a non-zero rung overrides that margin. Playwright adds no margin of its own,
 so the stylesheet's margin is the only one. Then the worker counts the pages with
 pdf.js and refuses anything but one page (`ResumeNotOnePageError`). That refusal
@@ -230,7 +230,7 @@ The preview renders the **same string** in an iframe `srcdoc`
 (`apps/web/src/features/resume-preview/ResumePreview.tsx`), so the preview and the
 PDF are the same bytes rather than two renders believed to agree. "Download PDF"
 prints the frame's own window, so it prints that same document
-(`apps/web/src/features/resume-preview/ResumePreview.tsx:170`).
+(the print button in `ResumePane`, `apps/web/src/features/resume-preview/ResumePreview.tsx`).
 
 Do not rebuild the resume out of React components. A second renderer is a second
 thing to keep in sync, and drift there breaks the approval guarantee silently.
@@ -350,7 +350,7 @@ Node v24 throws at parse).
 **The old edge-function deploy risk is closed.** This README used to say it was
 unproven that `supabase functions deploy` could bundle a file outside
 `supabase/functions/`. The tailor now imports this package by relative path
-(`supabase/functions/_shared/tailor/page-trim.ts:27`), and the tailor was deployed
+(the `fitsOnePage` import in `supabase/functions/_shared/tailor/page-trim.ts`), and the tailor was deployed
 with that import on 2026-11-08 at `7a78d05` or later
 (`docs/handoff/2026-11-08-0045-orchestrator-handoff.md`, the deploy table). If a future deploy ever fails to bundle it, the measured
 fallback is `deno bundle` of `packages/resume-template/src/index.ts` into a

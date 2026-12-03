@@ -6,7 +6,7 @@
  * Enforces:
  *   - Manual copy & email compose (prevents automated Gmail spam blacklisting)
  *   - One-click "Copy & Open Gmail" compose window helper
- *   - Database status updates for sent, snoozed, and dismissed nudges
+ *   - Database status updates for sent and dismissed nudges (no snooze action exists on this page)
  */
 
 import { useCallback, useEffect, useRef, useState } from 'react';

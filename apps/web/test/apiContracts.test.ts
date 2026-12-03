@@ -25,7 +25,6 @@ import {
 import * as authModule from '../src/data/useAuth.ts';
 import {
   formatAuthError,
-  isSessionValid,
 } from '../src/data/useAuth.ts';
 import {
   APPLICATION_STATUSES,
@@ -38,37 +37,6 @@ describe('Supabase Auth API Contracts', () => {
     // The auth contract no longer carries an account address: identity is known
     // only after sign-in, so nothing pre-login can reveal which account exists.
     assert.equal('DEFAULT_OPERATOR_EMAIL' in authModule, false);
-  });
-
-  it('validates active JWT bearer sessions', () => {
-    // Valid session structure with future expiration
-    const futureTimestamp = Math.floor(Date.now() / 1000) + 3600;
-    const validSession = {
-      access_token: 'valid-jwt-token',
-      token_type: 'bearer',
-      expires_in: 3600,
-      expires_at: futureTimestamp,
-      refresh_token: 'valid-refresh-token',
-      user: {
-        id: '0f4b24da-e85b-40bb-8606-c81824493b45',
-        aud: 'authenticated',
-        role: 'authenticated',
-        email: 'operator@example.test',
-      },
-    } as any;
-
-    assert.equal(isSessionValid(validSession), true);
-  });
-
-  it('rejects expired or missing auth sessions', () => {
-    // Expired timestamp
-    const expiredSession = {
-      access_token: 'expired-token',
-      expires_at: 500,
-      user: { id: 'usr-1' },
-    } as any;
-    assert.equal(isSessionValid(expiredSession, 1000), false);
-    assert.equal(isSessionValid(null), false);
   });
 
   it('safely normalizes and formats authentication error payloads', () => {

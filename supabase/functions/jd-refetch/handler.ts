@@ -17,8 +17,9 @@
 //   2. Read the posting page, robots-gated (a scheduled bot obeys robots.txt). A robots 429/5xx is
 //      "retry later", never a failure. Too little text falls back to the browser render service.
 //   3. The new text must itself pass isThinDescription, or the row stays where it is, counted.
-//   4. Write description_raw, then RE-SCREEN with the matcher's own pre-gate (tech, work-auth,
-//      experience_ceiling) on the new JD. A drop stays a drop.
+//   4. Write description_raw, then RE-SCREEN with the matcher's own pre-gate on the new JD: its seven
+//      stages in order (tech, work-auth, language, grad year, degree, salary, experience_ceiling;
+//      firstPreGateDrop in matcher/tech-pregate.ts). A drop stays a drop.
 //   5. A pass runs matcher -> tailor -> auditor (the job-link-intake server pipeline) to awaiting_approval.
 // Every status move goes through advance_application_status as `matcher` (the only machine agent the
 // passed_filters -> failed / dropped_filter edges allow), on a client that carries the agent key.

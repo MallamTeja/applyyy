@@ -150,7 +150,7 @@ jobs:
           APPLYY_AGENT_KEY: ${{ secrets.APPLYY_AGENT_KEY }}
 
   # Leftovers: the worker says redispatch=true only when the batch or the budget left due rows UNTRIED
-  # and this run BUILT at least one kit (apply-kit-sweep.ts shouldRedispatch), so the chain always
+  # and this run made progress, a kit BUILT or a skip recorded (apply-kit-sweep.ts shouldRedispatch), so the chain always
   # shrinks the backlog and ends. Its own job, so actions: write never reaches the kit job's code.
   # Runs even after a red sweep (a failed row is per-row), never after a cancel. The new run queues in
   # the concurrency group behind this one.

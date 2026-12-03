@@ -303,7 +303,7 @@ export async function runKitSweep(input: RunKitSweepInput): Promise<SweepSummary
 
 /**
  * Whether the workflow should start another sweep right away (2026-11-05: kits must keep up with the
- * queue, no fixed cap). Only when this run left due rows UNTRIED and BUILT at least one kit. Failed rows
+ * queue, no fixed cap). Only when this run left due rows UNTRIED and made progress (a kit built OR a skip recorded, B2). Failed rows
  * stay due and sort first next time, so "tried" is not progress: 25+ rows that always fail would chain
  * runs forever. A built kit leaves the due set for good, so every chained run shrinks the backlog.
  */

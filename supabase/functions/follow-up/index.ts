@@ -23,7 +23,7 @@ import { createAuthorizedAppUserClient } from "../_shared/db/client.ts";
 import { authorizeCaller, readKillSwitch } from "../_shared/db/gates.ts";
 // Shared CORS headers, plus the boundary that keeps them on an uncaught 500.
 import { corsHeaders, withErrorBoundary } from "../_shared/cors.ts";
-// Draft generation (Gemini with template fallback).
+// Draft generation through Gemini; no template fallback (a failure stores nothing, see the header).
 import { generateFollowUpNudge } from "../_shared/follow-up/nudge.ts";
 // Row validation and the insert's exact column names, pinned by nudge-row.test.ts.
 import { readNudgeSource, toNudgeInsert } from "../_shared/follow-up/nudge-row.ts";

@@ -47,7 +47,7 @@ import { advanceScoredRow, writeMatchScore, type MatchScoreClient } from "./writ
 // Every code a pre-gate drop can carry: each gate's own, so drop_reason groups with the screener's.
 export type PreGateDropCode = TechGateDropCode | WorkAuthDropCode | LanguageDropCode | GradYearDropCode | DegreeDropCode | SalaryDropCode | ExperienceDropCode;
 
-// Everything the three gates read, loaded together by the matcher from the user's current rows.
+// Everything the pre-gate stages read (every stage firstPreGateDrop runs), loaded together by the matcher from the user's current rows.
 // ALL REQUIRED: a caller that leaves one out does not compile, so no gate can be skipped by
 // omission. An open gate is stated explicitly (null list, 'any', null ceiling).
 export interface PreGatePreferences extends ScreenPreferences {
@@ -139,7 +139,7 @@ export async function preGateRow(
   applicationId: string,
   // Title and body of its job; null when the embedded job row is missing.
   job: PreGateJob | null,
-  // The user's CURRENT search_preferences and experience ceiling, for all three stages.
+  // The user's CURRENT search_preferences and experience ceiling, for every pre-gate stage.
   preferences: PreGatePreferences,
 ): Promise<PreGateOutcome> {
   // A missing job is missing DATA, not an empty title: judged as "", it would be dropped as
@@ -151,7 +151,7 @@ export async function preGateRow(
   // deleted job. fail-exit.ts's usable-job gate runs first and reports it the same way, so in
   // the live wiring this branch is defence in depth.
   if (job === null) return { kind: "error", message: "pre-gate: job row missing for this application" };
-  // The exact verdict the screener would give this posting today, all three stages.
+  // The exact verdict the screener would give this posting today, every pre-gate stage.
   const verdict = firstPreGateDrop(job, preferences);
   // No objection (recognised, or an empty config that passes with a warning): score it.
   if (verdict === null) return { kind: "continue" };
@@ -282,7 +282,7 @@ export function nextSweepCursor(page: {
 export function withTechPreGate<R extends { readonly id: string }, C>(
   // The client used for a pre-gate drop.
   db: MatchScoreClient,
-  // The user's current config for all three stages.
+  // The user's current config for every pre-gate stage.
   preferences: PreGatePreferences,
   // How to read title/body from a queue row, whose embedded job shape is the caller's; null
   // when the embed is missing, which preGateRow reports as an error rather than judging "".

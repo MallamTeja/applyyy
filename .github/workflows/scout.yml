@@ -70,7 +70,7 @@ jobs:
 
     # NO job-level env (moved 2026-10-05): job env reaches every action and every
     # dependency install script. Only "Run Scout ATS Discovery" reads these
-    # (worker/src/cli/scout.ts:48-52), so they are scoped to that step below.
+    # (worker/src/cli/scout.ts, its required() env reads), so they are scoped to that step below.
 
     steps:
       - name: Check out the repository
@@ -94,7 +94,7 @@ jobs:
 
       - name: Run Scout ATS Discovery
         run: pnpm --filter '@applyy/worker' run scout
-        # Step-scoped: the only reader of these (scout.ts:48-52).
+        # Step-scoped: the only reader of these (scout.ts required()).
         env:
           # Supabase project URL; secret so the project ref is not advertised.
           SUPABASE_URL: ${{ secrets.SUPABASE_URL }}

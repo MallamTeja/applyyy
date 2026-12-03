@@ -12,7 +12,6 @@
 // a PROXY for parseability. The proxy is satisfiable by a document that still
 // extracts wrongly — CSS can column a single `<div>`, absolute positioning can
 // reorder text with no table in sight. **The extractor is the truth.**
-import type { AgentName } from '@applyy/shared-types';
 
 /** What a naive ATS sees: text fragments in PDF content-stream order. */
 export interface ExtractedPdfText {
@@ -46,9 +45,6 @@ export interface AtsReadabilityReport {
   readonly readable: boolean;
   readonly findings: readonly AtsReadabilityFinding[];
 }
-
-/** The agent identity this check reports under, for `application_events`. */
-export const ATS_CHECK_AGENT: AgentName = 'applier';
 
 /**
  * Compare what the extractor read against what the resume was supposed to say.

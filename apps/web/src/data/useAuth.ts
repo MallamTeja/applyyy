@@ -63,21 +63,6 @@ export function formatAuthError(error: unknown): string {
   return String(error);
 }
 
-/* Pure helper: verifies if a session is valid and unexpired based on current timestamp.
- * Used for deterministic state checks before sending authenticated requests. */
-export function isSessionValid(session: Session | null, currentTimeSeconds: number = Math.floor(Date.now() / 1000)): boolean {
-  /* Absence of session is trivially invalid */
-  if (!session) return false;
-  /* Absence of user or id is invalid */
-  if (!session.user || !session.user.id) return false;
-  /* Check expiry if expires_at is present on the session */
-  if (typeof session.expires_at === 'number' && session.expires_at <= currentTimeSeconds) {
-    return false;
-  }
-  /* Session possesses valid token and active expiration window */
-  return true;
-}
-
 /* Subscribable auth client seam for pure testing without an active network. */
 export type AuthClientSubset = Pick<SupabaseClient['auth'], 'getSession' | 'onAuthStateChange' | 'signInWithPassword' | 'signUp' | 'signOut'>;
 

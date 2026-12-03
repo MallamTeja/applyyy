@@ -119,7 +119,7 @@ export async function seedSession(context: BrowserContext, userId: string): Prom
       expires_at: Math.floor(Date.now() / 1000) + 7200,
       // Present, so the session shape is complete.
       refresh_token: 'e2e-test-refresh',
-      // What isSessionValid checks.
+      // A user with an id, so supabase-js boots signed in and RLS-shaped requests carry a user.
       user: { id, aud: 'authenticated', role: 'authenticated', email: 'operator@example.test' },
     }));
   }, userId);

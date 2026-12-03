@@ -208,7 +208,7 @@ jobs:
           # Printed so the number is visible in the job log.
           echo "Check lines: $checks"
           # Must EQUAL the files passed (CLAUDE.md §4), not merely exceed zero: a
-          # partial check is as silent as an empty one. Measured 83 == 83 locally.
+          # partial check is as silent as an empty one. Both numbers print in this log.
           [ "$checks" -eq "${#files[@]}" ] || { echo "checked $checks of ${#files[@]} files"; exit 1; }
 
       # (b) Edge Function unit tests. They run under Node (Node 24 strips types),

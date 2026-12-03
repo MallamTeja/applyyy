@@ -97,29 +97,3 @@ export const supabaseStatus: SupabaseStatus =
          above and 'refused' threw, so this is the only remaining case and the
          compiler agrees. */
       { connected: false, missing: config.missing };
-
-/* The client, or a thrown error naming what is missing.
- *
- * For callers that genuinely cannot proceed without data. Kept separate from
- * the nullable export so that the common case - render a notice - does not need
- * a try/catch, while a data-fetching hook that would otherwise dereference null
- * gets a clear message instead of `Cannot read properties of null`. */
-export function requireSupabase(): SupabaseClient {
-  if (supabase === null) {
-    /* Narrow before reading `missing`: the status union only carries it on the
-       disconnected branch, and a null client always means disconnected - but
-       the compiler wants that connection made explicitly rather than assumed
-       from the null. */
-    const missing = supabaseStatus.connected
-      ? []
-      : supabaseStatus.missing;
-    throw new Error(
-      'applyy console is not connected to Supabase. Set ' +
-        /* Named individually, because "check your environment" sends someone
-           to a file to guess which line is wrong. */
-        missing.join(' and ') +
-        ' in apps/web/.env.local. See apps/web/.env.example.',
-    );
-  }
-  return supabase;
-}

@@ -94,7 +94,8 @@ export type TailorViolation =
 export type TailorValidation =
   // Safe to hand to the Auditor, and the only way a ResolvedResume comes into being.
   | { readonly ok: true; readonly resume: ResolvedResume }
-  // Never reaches the Auditor; the row goes to audit_failed carrying these reasons.
+  // Never reaches the Auditor; the tailor moves the row to `failed` carrying these reasons
+  // (failTailorApplication in persist.ts). There is no audit_failed status.
   | { readonly ok: false; readonly violations: readonly TailorViolation[] };
 
 // Rhetorical vocabulary a rewording may introduce. This is a DENY-BY-DEFAULT

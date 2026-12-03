@@ -164,24 +164,6 @@ export function verified(probedOn: string, liveJobCount: number): BoardVerificat
   return { kind: 'verified', probedOn, liveJobCount, evidence: 'parsed-board-json' };
 }
 
-/* Shared value for the common not-found case: probed, absent, and no
- * replacement portal established. Declared once because inventing a portal to
- * fill the gap is exactly the failure this file exists to stop. */
-export const NO_BOARD_FOUND_PORTAL_UNKNOWN: BoardVerification = {
-  kind: 'no-board-found',
-  probedOn: BOARD_PROBE_DATE_2026_09_17,
-  realPortal: { confidence: 'unknown' },
-};
-
-/* Probed, absent, and Workday is the strong expectation from the employer's
- * careers page — but nobody has loaded the Workday tenant to see postings, so
- * this says `believed` and not `confirmed`. */
-export const NO_BOARD_FOUND_WORKDAY_BELIEVED: BoardVerification = {
-  kind: 'no-board-found',
-  probedOn: BOARD_PROBE_DATE_2026_09_17,
-  realPortal: { confidence: 'believed', portal: 'workday' },
-};
-
 /* Second sweep. Same rule as the first constant: rows probed on this date cite this
  * constant; rows that were not re-probed keep the old one. */
 export const BOARD_PROBE_DATE_2026_10_23 = '2026-10-23' as const;
@@ -1011,13 +993,6 @@ export const CURATED_COMPANIES: readonly SuggestedCompany[] = [
   },
 ];
 
-/* Every catalog row whose board actually answered, narrowed to `PollableCompany`
- * so a caller receives the verified-only type rather than having to trust a
- * filter's name. This is what the suggestions modal should eventually offer for
- * one-click add; today it still offers the whole catalog (see the report). */
-export const POLLABLE_COMPANIES: readonly PollableCompany[] =
-  CURATED_COMPANIES.filter(isPollable);
-
 /* A company the 2026-09-17 sweep looked for and could not find, kept as a record
  * even though it is not in the catalog. Without this, the next person to want
  * one of these names re-derives a token from the company name and lands exactly
@@ -1108,7 +1083,7 @@ export function filterCompanies(
 
   return companies.filter((c) => {
     /* Cheapest discriminating check first, and it uses the shared guard so this
-     * filter cannot drift from `POLLABLE_COMPANIES`. */
+     * filter cannot drift from the `isPollable` type guard. */
     if (pollableOnly && !isPollable(c)) {
       return false;
     }

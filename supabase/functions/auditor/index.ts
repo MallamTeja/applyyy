@@ -243,15 +243,17 @@ Deno.serve(withErrorBoundary("applyy-auditor", async (req: Request): Promise<Res
       // drop_reason first, only while the row is still awaiting approval at the stamp we read.
       async stampDropReason(id, expectedUpdatedAt, code) {
         // Zero rows back means someone moved or edited it since the read.
-        // The verdict's code: the DB trigger lets the auditor take this edge only for work_auth, already_applied,
-        // title_seniority or language_required (20261111220000, widened by 20261121110000, 20261121203000, 20261123210000).
+        // The verdict's code: the DB trigger lets the auditor take this edge only for the eight RegateDropCode values
+        // (work_auth, already_applied, title_seniority, language_required, grad_year_mismatch, degree_mismatch,
+        // salary_below_min, salary_above_max): 20261111220000, widened by 20261121110000, 20261121203000,
+        // 20261123210000 and 20261123220000.
         const { data, error } = await db.from("applications").update({ drop_reason: code })
           // Still waiting, and untouched since our read: Teja's own action always wins over the sweep.
           .eq("id", id).eq("status", "awaiting_approval").eq("updated_at", expectedUpdatedAt).select("updated_at");
         // The new stamp, or null when nothing matched.
         return { updatedAt: (data?.[0]?.updated_at as string | undefined) ?? null, error: error?.message ?? null };
       },
-      // The move; the DB lets the auditor take this edge only with a work_auth, already_applied, title_seniority or language_required drop_reason.
+      // The move; the DB lets the auditor take this edge only with one of the eight RegateDropCode drop_reasons listed above.
       async dropRow(id, updatedAt, code, reason) {
         // The stamp guard refuses (PT409) if anything wrote the row after our reason write.
         const { error } = await db.rpc("advance_application_status", {
@@ -309,8 +311,11 @@ Deno.serve(withErrorBoundary("applyy-auditor", async (req: Request): Promise<Res
     // Target applications table
     .from("applications")
     // `status` is selected so the loop can tell a fresh row from a stranded one
-    // `applications.master_version` is deliberately NOT selected: nothing writes it (null on every
-    // live row, 2026-10-08), so the pin is read from `tailored_profile.master_version` instead.
+    // `applications.master_version` is deliberately NOT selected: it was null on every live row on
+    // 2026-10-08, and only since fbd28f9f (that day) does the tailor write it, copied from
+    // `tailored_profile.master_version` (_shared/tailor/persist.ts). Rows tailored before that can
+    // still hold null, so the pin is read from `tailored_profile.master_version`, the source the
+    // column copies.
     // The job's four gate inputs plus discovered_via, for the pre-gate re-check below. A plain
     // (left) embed, not `!inner`: a row whose job is missing must surface as a per-row failure,
     // not vanish from the queue (auditorPreGateDrop throws on a null embed).

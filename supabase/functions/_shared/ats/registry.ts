@@ -262,7 +262,7 @@ export interface JobInsertContext {
   // writing "Zomato Ltd" instead of "Zomato" would re-fingerprint its entire catalogue
   // overnight and every job would look new.
   readonly companyName: string;
-  // The normalised slug the blocklist and the per-company weekly cap join on. Also
+  // The normalised slug the blocklist joins on (weekly cap removed 2026-11-10). Also
   // from the watchlist row, for the same stability reason.
   readonly companySlug: string;
   // The scout run's clock, injected rather than read, so "3 days ago" is testable.
@@ -341,7 +341,7 @@ export async function toJobInsert(
     title: posting.title,
     // Authoritative spelling, from the watchlist.
     company_name: context.companyName,
-    // What the blocklist and weekly cap join on.
+    // What the blocklist joins on (the weekly cap was removed 2026-11-10).
     company_slug: context.companySlug,
     // UNTRUSTED, kept verbatim so a parse bug is diagnosable against what arrived.
     location_raw: posting.locationRaw,

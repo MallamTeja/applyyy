@@ -71,12 +71,6 @@ const USER_SCOPED_TABLES = [
   "resume_chat_messages",
 ] as const;
 
-// ROWS THIS MANY OR FEWER COUNT AS "EMPTY ENOUGH TO BE SAFE". Zero would be ideal but
-// is too brittle: `bootstrap_user_defaults()` legitimately seeds settings and filter
-// rules. The check that actually matters is on `applications` and `jobs`, which is
-// where real work would live, and those are required to be exactly zero below.
-const MAX_INCIDENTAL_ROWS = 50;
-
 // One step's outcome. Collected rather than thrown so the response reports EVERY
 // failure at once — someone fixing policies needs the whole picture, not the first
 // thing that broke followed by silence about the rest.

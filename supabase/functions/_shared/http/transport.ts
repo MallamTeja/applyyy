@@ -39,8 +39,9 @@ import { BotProtectionError, HttpError, NetworkError, RetryAfterTooLongError, Ro
 import { parseRetryAfterMs } from "./retry-after.ts";
 // The "robots.txt did not answer" refusal and its status test, shared with the worker scout (D5).
 import { RobotsUnavailableError, isUnknownRobotsStatus } from "./robots-unavailable.ts";
-// Policy C (S16, 2026-11-24): the isolate's last-good robots store, set by the entry point
-// (jd-refetch, scout-ats); null = policy C off, exactly the pre-S16 behaviour.
+// Policy C (S16, 2026-11-24): the isolate's last-good robots store, set by the entry point;
+// null = policy C off, exactly the pre-S16 behaviour. Only jd-refetch (and, outside Deno, the
+// worker's cli/scout.ts) sets one; scout-ats sets none, so its reads get null and policy C is off there.
 import { getRobotsLastGoodStore } from "../robots/last-good-store.ts";
 // The per-zone request gap (Workday, iCIMS), shared with the worker's rule (drift #2, 2026-11-21).
 import { createRequestPacer, PACED_REQUEST_GAP_MS, type RequestPacer } from "./request-pacer.ts";

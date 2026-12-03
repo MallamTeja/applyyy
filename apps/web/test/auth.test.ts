@@ -1,8 +1,8 @@
 /* Unit tests for operator authentication and session management.
  *
  * PURPOSE:
- * Verifies that auth helpers, operator default configuration, error formatting,
- * and session validation behave deterministically under node:test.
+ * Verifies that auth helpers, operator default configuration and error formatting
+ * behave deterministically under node:test.
  *
  * HOUSE STYLE:
  * Every assertion, declaration, and block carries an explicit comment explaining why.
@@ -10,12 +10,10 @@
 
 import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
-import type { Session } from '@supabase/supabase-js';
 
 import * as authModule from '../src/data/useAuth.ts';
 import {
   formatAuthError,
-  isSessionValid,
 } from '../src/data/useAuth.ts';
 
 describe('operator authentication helpers', () => {
@@ -42,38 +40,5 @@ describe('operator authentication helpers', () => {
     // Verifies numeric or string primitives are stringified cleanly
     assert.equal(formatAuthError(403), '403');
     assert.equal(formatAuthError('Network timeout'), 'Network timeout');
-  });
-
-  it('rejects null or missing sessions', () => {
-    // Null session is invalid
-    assert.equal(isSessionValid(null), false);
-  });
-
-  it('rejects sessions lacking user or user ID', () => {
-    // Session without user object
-    const noUserSession = { user: null } as unknown as Session;
-    assert.equal(isSessionValid(noUserSession), false);
-
-    // Session with empty user id
-    const noIdSession = { user: { id: '' } } as unknown as Session;
-    assert.equal(isSessionValid(noIdSession), false);
-  });
-
-  it('rejects expired sessions based on timestamp comparison', () => {
-    // Current time is 1000, expiration timestamp is 900 (expired)
-    const expiredSession = {
-      user: { id: 'usr-123' },
-      expires_at: 900,
-    } as unknown as Session;
-    assert.equal(isSessionValid(expiredSession, 1000), false);
-  });
-
-  it('accepts unexpired sessions with valid user credentials', () => {
-    // Current time is 1000, expiration timestamp is 2000 (valid)
-    const activeSession = {
-      user: { id: 'usr-123' },
-      expires_at: 2000,
-    } as unknown as Session;
-    assert.equal(isSessionValid(activeSession, 1000), true);
   });
 });

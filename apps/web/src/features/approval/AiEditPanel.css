@@ -57,22 +57,6 @@
   border-radius: var(--radius-control);
 }
 
-/* The skill-group picker inside a skill card's sentence. */
-.ai-chat__group {
-  /* Reads as part of the sentence. */
-  font: inherit;
-  /* Tight inset, so the line does not jump in height. */
-  padding: 0 var(--gap-1);
-  /* On the sheet colour, like the other inputs. */
-  background: var(--sheet);
-  /* Text follows the theme. */
-  color: var(--text-primary);
-  /* Hairline edge. */
-  border: 1px solid var(--rule);
-  /* Matches the controls. */
-  border-radius: var(--radius-control);
-}
-
 /* The conversation. */
 .ai-chat__log {
   /* No list markers: bubbles carry the structure. */
@@ -135,7 +119,7 @@
   opacity: 0.75;
 }
 
-/* The AI's reply: full width, on the sheet, since it carries cards. */
+/* The AI's reply: full width, on the sheet, since it carries the note and any leftover proposal list. */
 .ai-chat__msg--ai {
   /* Left side. */
   align-self: stretch;
@@ -152,114 +136,18 @@
   font-size: var(--size-base);
 }
 
-/* The proposals inside a reply. */
-.ai-chat__ops {
-  /* Cards, not numbers. */
-  list-style: none;
-  /* No indent. */
-  padding: 0;
-  /* Under the note. */
-  margin-top: var(--gap-2);
-  /* Stacked. */
-  display: grid;
-  /* Spaced. */
-  gap: var(--gap-2);
-}
-
-/* One proposal as a card. */
-.ai-chat__op {
-  /* Change on the left, button on the right, refusal underneath. */
-  display: grid;
-  /* The change takes the room. */
-  grid-template-columns: 1fr auto;
-  /* Spaced. */
-  gap: var(--gap-1) var(--gap-3);
-  /* Button level with the first line. */
-  align-items: start;
-  /* Inset. */
-  padding: var(--gap-2);
-  /* On the panel, so each card stands off the reply's sheet. */
-  background: var(--panel);
-  /* Hairline edge. */
-  border: 1px solid var(--rule);
-  /* Matches the rest. */
-  border-radius: var(--radius-control);
-}
-
-/* An applied edit is on the resume; the traced wash says so. */
-.ai-chat__op--applied {
-  /* Same green the diff uses for traced lines. */
-  background: var(--traced-wash);
-}
-
-/* A refusal, or why a card waits for a click (2026-11-04), spans both columns under the change. */
-.ai-chat__op > .ai-chat__error,
-.ai-chat__op > .ai-chat__hold {
-  /* Full width. */
-  grid-column: 1 / -1;
-}
-
-/* The before/after block inside a card. */
-.ai-chat__change {
-  /* Old and new stacked. */
-  display: grid;
-  /* Tight. */
-  gap: var(--gap-1);
-}
-
-/* "Summary" or "Bullet": which part of the resume the edit lands on. */
-.ai-chat__where {
-  /* A small label. */
-  font-size: var(--size-xs);
-  /* Muted. */
-  color: var(--ink-muted);
-}
-
-/* The text going away. */
-.ai-chat__old {
-  /* Muted: it is going away. */
-  color: var(--ink-muted);
-}
-
-/* The proposed wording. */
-.ai-chat__new {
-  /* No underline: the card already says this is the proposal. */
-  text-decoration: none;
-  /* Full colour. */
-  color: var(--text-primary);
-}
-
-/* What the audit would flag, or a master claim Apply would add: read before the click. */
-.ai-chat__audit {
-  /* The fabrication colour, because an ungrounded number or word is what the audit calls one. */
-  color: var(--fabricated-strong);
-  /* Small. */
-  font-size: var(--size-xs);
-}
-
-/* The audit found nothing to flag. */
-.ai-chat__audit--clean {
-  /* The traced green the diff uses for grounded lines. */
-  color: var(--traced);
-}
-
-/* "Applied" in place of the button. */
-.ai-chat__done {
-  /* The traced green. */
-  color: var(--traced);
-}
-
-/* A reply's footer: Apply all, the flag count, the bill. */
+/* A reply's footer: today only the "Not saved to history." line on an unsaved reply (edits apply
+   server-side, so there is no Apply button, and S45 removed the token bill). */
 .ai-chat__foot {
   /* In a row. */
   display: flex;
-  /* Centred with the button. */
+  /* Centres any items placed beside the meta line. */
   align-items: center;
   /* Spaced. */
   gap: var(--gap-3);
   /* Wraps when narrow. */
   flex-wrap: wrap;
-  /* Under the cards. */
+  /* Under the reply text. */
   margin-top: var(--gap-2);
 }
 
@@ -336,20 +224,6 @@
   color: var(--ink-secondary);
   /* Tight under the reply. */
   margin-top: var(--gap-1);
-}
-
-/* A change that could not be made: the warning wash, so it never reads as a pending proposal. */
-.ai-chat__op--rejected {
-  /* The fabrication wash the diff uses for what must be looked at. */
-  background: var(--fabricated-wash);
-}
-
-/* "Not done" in place of the button on such a card. */
-.ai-chat__not-done {
-  /* The screen's warning colour, as in the card's reason. */
-  color: var(--fabricated-strong);
-  /* Small, like "Applied". */
-  font-size: var(--size-sm);
 }
 
 /* The starter messages in an empty chat. */

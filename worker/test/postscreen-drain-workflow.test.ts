@@ -1,5 +1,5 @@
-// postscreen-drain.yml's own script, run with a fake fetch. Its TRIGGERS (scout completion, one daily
-// cron, manual dispatch: Teja ruling 2026-11-09, reversing the 2026-11-05 manual-only ruling) are
+// postscreen-drain.yml's own script, run with a fake fetch. Its TRIGGERS (a daily schedule that only
+// re-gates the approval queue, plus workflow_dispatch for full drains: Teja ruling 2026-11-18) are
 // pinned in ONE place, apps/web/test/postscreenDrainTriggers.test.ts. The copy this file used to hold
 // was removed so the two cannot drift apart. These tests hold the run's behaviour:
 // - the gate: 0 eligible rows means no agent call; any count it cannot read EXACTLY stops the

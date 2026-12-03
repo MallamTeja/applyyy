@@ -342,7 +342,7 @@ export async function handleScoutWeb(req: Request, deps: HandlerDeps): Promise<R
       // Watchlist name when tracked (same fingerprint as scout-ats), else the board's, else the token.
       // companies[i] always exists (built from the same array); the fallback only satisfies the type.
       companyName: companies[i]?.companyName ?? v.parsedUrl.token,
-      // The blocklist and weekly cap join on this slug.
+      // The blocklist joins on this slug (the weekly cap was removed 2026-11-10).
       companySlug: companies[i]?.companySlug ?? v.parsedUrl.token,
       // The run clock.
       now,

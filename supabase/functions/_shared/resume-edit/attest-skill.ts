@@ -1,6 +1,6 @@
-// COPY of apps/web/src/features/approval/attestSkill.ts (S9i P2, 2026-11-21), import paths rewritten so Deno can load it: resume-assist applies a named
-// new skill or a dictated bullet server-side (Teja 15:34: edits land even with the tab closed).
-// TEMPORARY TWIN: the web file becomes a re-export of this one once apps/web can type-check master-store.ts.
+// THE ONE COPY of this module (moved here from apps/web/src/features/approval/attestSkill.ts, S9i P2, 2026-11-21):
+// resume-assist applies a named new skill or a dictated bullet server-side (Teja 15:34: edits land even with the
+// tab closed). The web file is now only `export * from` this one, so browser and server cannot drift.
 /* Attesting a skill the master does not have, from the approval page's ✗ chip.
  *
  * WHY THE MASTER FIRST. The page promises every line traces to master version N, and the auditor

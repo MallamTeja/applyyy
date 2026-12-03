@@ -342,7 +342,10 @@ export const FILTER_RULE_TYPES = [
   'staleness',
   /** Requires a Master's or PhD. */
   'degree_mismatch',
-  /** Max N applications per company per week. */
+  /**
+   * LEGACY: the per-company cap was removed 2026-11-10 and nothing reads this value.
+   * Kept only because Postgres cannot drop an enum value, so the type must still accept it.
+   */
   'per_company_weekly_cap',
 ] as const;
 /** Union of every legal `filter_rules.rule_type` value. */

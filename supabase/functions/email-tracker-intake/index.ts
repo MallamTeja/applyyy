@@ -19,7 +19,8 @@
 //   401  bad/absent secret — DO NOT RETRY, configuration error
 //   405  wrong HTTP method — DO NOT RETRY, verb rejected
 //   413  payload too large — split batch into smaller chunks and retry
-//   500  server fault — retry on next 15-minute trigger cycle
+//   500  server fault — retry on the next hourly trigger cycle (15-minute until 2026-10-23,
+//        _shared/apps-script/email-tracker.gs applyyInstallTrigger)
 
 //
 // ORDER OF OPERATIONS (changed 2026-10-04):
@@ -265,7 +266,7 @@ Deno.serve(async (request: Request): Promise<Response> => {
   };
 
   // Check if message batch is empty: the heartbeat case, common by design (the trigger
-  // fires every 15 minutes whether or not mail arrived; since 2026-10-23 the script
+  // fires every hour, 15 minutes before 2026-10-23, whether or not mail arrived; since 2026-10-23 the script
   // POSTs the empty batch instead of skipping, so this run row IS the liveness signal).
   if (batch.messages.length === 0) {
     // W6 (2026-11-01): the heartbeat also re-drives owed moves. Without this, a move paused

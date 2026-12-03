@@ -1,7 +1,7 @@
-// COPY of apps/web/src/features/approval/saveTailoredEdit.ts (S9i P1, 2026-11-21), import paths rewritten so Deno can load it: the resume-edit end-state
-// checks must run inside resume-assist (server-side apply, Teja 15:34: edits land even with the tab closed).
-// TEMPORARY TWIN: after bundle 2 ships, the web file becomes a re-export of this one, so only one copy remains.
-// Until then, change BOTH or re-run the copy script; this file's own tests are the web tests on these paths.
+// THE ONE COPY of this module (moved here from apps/web/src/features/approval/saveTailoredEdit.ts, S9i P1, 2026-11-21):
+// the resume-edit end-state checks must run inside resume-assist (server-side apply, Teja 15:34: edits land even
+// with the tab closed). The web file is now only `export * from` this one, so browser and server cannot drift.
+// Its tests: save-tailored-edit.test.ts beside it, plus the web tests that import the re-export.
 /* THE ONE WRITE PATH for an operator's edit to a tailored resume (task 8, 2026-10-06).
  *
  * Two writes, in a fixed order, and the order is the point:
@@ -220,7 +220,8 @@ export async function confirmSettle(
 export function buildSettleArgs(
   // The row being moved.
   applicationId: string,
-  // approved or dropped_filter, the two human edges out of awaiting_approval.
+  // approved or dropped_filter: the two settle decisions out of awaiting_approval. The third human edge,
+  // back to passed_filters (migration 20261101173000), is the re-run path, never a settle.
   to: 'approved' | 'dropped_filter',
   // What the record says about this decision.
   detail: Readonly<Record<string, unknown>>,

@@ -914,7 +914,7 @@ function resolveOne(op: AssistOp, draft: AssistDraft, lists: string[][], section
 export function isApplied(stored: StoredOp, diff: ResumeDiff, structure: AssistStructure | null = null): boolean {
   // A rejected card never landed, whatever the resume holds now.
   if (stored.op === 'rejected') return false;
-  // The nine structural shapes have their own reader.
+  // The structural shapes, the kinds named in this condition, have their own reader.
   if (stored.op === 'move' || stored.op === 'move_section' || stored.op === 'add_bullet' || stored.op === 'add_entry' || stored.op === 'new_bullet' || stored.op === 'remove_entry') {
     // Nothing to read them against.
     return structure !== null && structureApplied(stored, diff, structure);
@@ -1142,7 +1142,8 @@ export function readUsage(value: unknown): AssistUsage {
   return { input: count(usage.input), cached: count(usage.cached), output: count(usage.output), thinking: count(usage.thinking) };
 }
 
-/* One op from the wire, or null when it is not one of the nine shapes. */
+/* One op from the wire, or null when it is not one of the AssistOp kinds checked below (one branch per
+   kind; the count is not stated here because it grows with every new op). */
 function readOp(value: unknown): AssistOp | null {
   // Must be an object.
   if (!isRecord(value)) return null;

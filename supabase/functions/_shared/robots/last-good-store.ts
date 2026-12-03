@@ -130,7 +130,9 @@ export function makeLastGoodStore(client: RobotsRpcClient): LastGoodStore {
 // scout. Null = policy C off, which is exactly today's behaviour.
 let isolateStore: LastGoodStore | null = null;
 
-// Called by an entry point (jd-refetch, scout-ats) right after it creates its client.
+// Called by an entry point right after it creates its client. Callers today: jd-refetch/index.ts
+// and the worker's cli/scout.ts. scout-ats does not call it (its page-fetch.ts reads the store, gets
+// null, and runs without policy C).
 export function setRobotsLastGoodStore(store: LastGoodStore | null): void {
   // Replaces any earlier store; null turns policy C off for this isolate.
   isolateStore = store;

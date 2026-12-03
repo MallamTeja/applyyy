@@ -11,8 +11,10 @@
 //      agent 'tailor', crediting the Tailor on the health page.
 // The batch itself lives in run.ts so a test can prove no status RPC is ever made.
 //
-// Nothing invokes this function today (no caller in apps/web/src, .github, worker/src
-// or config.toml); it is safe to deploy and inert until something does.
+// Its one caller is .github/workflows/satellites.yml (daily, `?limit=5`; added by the
+// 2026-11-01 wiring audit, W22), whose scheduled run is gated on the repo variable
+// APPLYY_SATELLITES_LIVE. No caller in apps/web/src or worker/src. It moves no status,
+// so a run can only write letters.
 
 // Signs in as the app user, so every query runs under RLS.
 import { createAuthorizedAppUserClient } from "../_shared/db/client.ts";
