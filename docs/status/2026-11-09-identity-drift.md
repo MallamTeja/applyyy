@@ -1,6 +1,10 @@
 # xai and aiven: why every poll failed, and the fix (2026-11-09)
 
-**Status: code fix written and gated (uncommitted, not deployed). Data repair SQL prepared, NOT run.**
+> **Status 2026-12-03:** The code fix is on main (`worker/test/scout-board-identity.test.ts`,
+> `_shared/normalize/fingerprint.ts` cites this doc). Whether the data-repair SQL ran is NOT verified; check live before
+> relying on it. The line below is the original status.
+
+**Status (2026-11-09, original): code fix written and gated (uncommitted, not deployed). Data repair SQL prepared, NOT run.**
 This corrects the "identity drift" finding in `2026-11-09-disappearance-gap.md` (deleted 2026-11-21; `git show 3a86eada:docs/status/2026-11-09-disappearance-gap.md`). These two boards were never
 refused by the liveness planner. **Their polls fail before liveness runs.** `company_watchlist.consecutive_failures`:
 xai 45, aiven 20. `last_polled_at` moves on every failed attempt (`failureMark`, `_shared/ats/registry.ts:227`), and

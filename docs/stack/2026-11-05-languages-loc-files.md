@@ -100,4 +100,4 @@ Regenerate: `git ls-files apps/web/src/features | awk -F/ '{print $5}' | sort | 
 As of 2026-11-08 the folders are `settings`, `approval`, `discovery`, `pipeline`,
 `manual-apply`, `applied`, `emails`, `health`, `resume-preview`, `analytics`, `auth`,
 `followup`, `referral` and `profile`. What each one does is in
-[2026-11-05-services-agents-modules.md](2026-11-05-services-agents-modules.md#appswebsrc-react-console).
+[../features/web-app.md](../features/web-app.md).

@@ -387,7 +387,7 @@ and unmeasured.
   than in a test.
 - **`email-tracker-intake` LIVE END-TO-END VERIFIED (2026-09-11 17:51 IST).**
   Google Apps Script (`supabase/functions/_shared/apps-script/email-tracker.gs`)
-  bound to `tejamallam00@gmail.com` executed `applyyIngest` live against
+  bound to `<portal-gmail>` executed `applyyIngest` live against
   `https://xynqxekcqizwhtskzqrq.supabase.co/functions/v1/email-tracker-intake`.
   Returned `202 Accepted: {"accepted":9,"duplicates":0,"rejected":0}`. 9 rows
   confirmed stored in `public.email_events` under RLS (`SELECT count(*) FROM email_events`),
@@ -521,7 +521,7 @@ versioned **2.0.6** while upstream actionlint is at **1.7.12**, so you cannot
 tell which upstream ruleset is inside it. It declares **no repository URL, no
 homepage and no author**, describes itself as "Actionlint as wasm", and its sole
 maintainer is a release bot at an unrelated company
-(`solar-web-npm-hops@xing.com`), not `rhysd`.
+(`<third-party-maintainer-email>`), not `rhysd`.
 
 Constraint #11 is written about credentials, but the same instinct governs supply
 chain: **an unauditable repackaging that executes in CI is exactly the dependency
@@ -975,11 +975,11 @@ plan from the docs stream: *one home per fact, or the two homes drift.*
 | 3 | **Rename the Vercel project** `applyyy` → `applyy` | Outward-facing; only you can |
 | 4 | **Rename the local folder** | Cannot be renamed while your IDE holds it open |
 | 5 | **Hand-label ~20 jobs** good-fit/bad-fit | §18.3's golden eval set. Must exist *before* prompt tuning starts, or you can't detect a prompt change that silently breaks scoring |
-| 6 | **Apps Script setup** (~10 min) | Paste the script into `tejamallam00@gmail.com`, add a time trigger. Phase 2, not blocking Phase 1 |
+| 6 | **Apps Script setup** (~10 min) | Paste the script into `<portal-gmail>`, add a time trigger. Phase 2, not blocking Phase 1 |
 | 7 | **Approve a real `supabase functions deploy`** | The one unproven risk below |
 
 **Done and dropped from this list:** Supabase and Vercel tokens rotated *(per
-d8)*. Gmail mailbox decided: `tejamallam00@gmail.com`. Naming direction ruled:
+d8)*. Gmail mailbox decided: `<portal-gmail>`. Naming direction ruled:
 `applyy`, two y's. `.env` keys renamed `gemini1…6` → `GEMINI_API_KEY_01…_06`
 by d8, backup at `.env.bak-2026-09-09` (ignored).
 

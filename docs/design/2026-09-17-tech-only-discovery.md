@@ -55,7 +55,7 @@ that beats regex-on-title wherever it is present.
 | # | Location | Runs? | Shape |
 |---|---|---|---|
 | 1 | `supabase/functions/_shared/filter/cascade.ts` | **No callers.** Only its own test | 9-rule denylist |
-| 2 | `worker/src/cli/scout-remote.ts:236-260` | **Manual only** — not on cron | positive allowlist, pre-insert |
+| 2 | `worker/src/cli/scout-remote.ts` (lines 236-260 as of 2026-09-17; the file was since cut down) | **Manual only** — not on cron | positive allowlist, pre-insert |
 | 3 | `apps/web/src/features/settings/filtersStore.ts` | Browser only, display | 19 regexes |
 | 4 | `worker/src/cli/scout.ts` | **This is the cron job** | **no filtering at all** |
 

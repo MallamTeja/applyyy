@@ -1,323 +1,257 @@
 # AI and LLM usage (Gemini)
 
-_Written 2026-11-08 against 2a9ac31. Last verified: 2026-11-21 (3a86eada)._
+_Rewritten 2026-12-03 against origin/main `515985a1`. Line numbers are on that commit._
 
 ## What it is
 
-applyyy uses one LLM provider: **Google Gemini**, called over its REST API
-(`generativelanguage.googleapis.com/v1beta/models/<model>:generateContent`).
-There is no SDK. Every call in the repo goes through **one shared client**:
+applyyy uses one LLM provider: **Google Gemini**, called over REST
+(`generativelanguage.googleapis.com/v1beta/models/<model>:generateContent`, or
+`:streamGenerateContent?alt=sse` when streaming). No SDK. Every call goes through one
+shared client:
 
 | File | Job |
 |---|---|
-| `supabase/functions/_shared/gemini/client.ts` | `generateGeminiContent()`: builds the request, picks the model, retries, falls back, checks the answer is not empty, logs usage. |
-| `supabase/functions/_shared/gemini/pool.ts` | `claimKey()` / `reportResult()`: thin wrappers over the SQL key pool. Turns a key INDEX into a key VALUE from the env. |
-| `supabase/functions/_shared/gemini/failure-message.ts` | `describeGeminiFailure()` / `formatGeminiFailure()`: one failure line for every caller, with API keys redacted and detail capped at 120 chars. |
-| `supabase/functions/_shared/agent/deadline.ts` | Per-call time budget for the batch agents (matcher, tailor), so a run ends before the 150 s Edge Function kill. |
+| `supabase/functions/_shared/gemini/client.ts` | `generateGeminiContent()` (`client.ts:998`): builds the request, resolves the model, runs the retry/failover loop `callGeminiWithFailover()` (`client.ts:403`), checks the answer is not empty, logs usage. |
+| `supabase/functions/_shared/gemini/pool.ts` | `claimKey()` (`pool.ts:134`) / `reportResult()` (`pool.ts:178`): wrappers over the SQL key pool. Turns a key INDEX into a key VALUE read from the env. |
+| `supabase/functions/_shared/gemini/failure-message.ts` | `describeGeminiFailure()` / `formatGeminiFailure()` (`failure-message.ts:56`, `:66`): one failure line for every caller, key-shaped strings and `key` URL params redacted, detail capped at `GEMINI_FAILURE_DETAIL_MAX` (`:29`). |
+| `supabase/functions/_shared/agent/deadline.ts` | Per-call time budget for the batch agents (matcher, tailor): `DEFAULT_BUDGET_MS` (`:37`), `SAFETY_MARGIN_MS` (`:33`), `worstCaseCallMs()` (`:49`). |
 
-The design rule, repeated in many files: **the LLM proposes, deterministic code
-disposes.** Gemini never moves a status, never writes a fact into a resume
-without a reference, and never decides what is a "real" job URL. Typed code checks
-every answer before anything is stored.
+Design rule: **the LLM proposes, deterministic code disposes.** Gemini never moves a status,
+never writes an unreferenced fact into a resume, never decides what is a real job URL. Typed
+code checks every answer before anything is stored.
 
-## Why it exists
+## Who calls Gemini
 
-The pipeline needs language work that rules cannot do well: score a job against
-a resume, rewrite bullets for one job, draft a letter. Gemini was chosen because
-it has a **free tier** and Teja can hold many keys. The cost of "free" is strict
-and changing limits (requests per minute and per day), so most of the client is
-about surviving those limits without breaking a batch.
+Regenerate: `git grep -n "generateGeminiContent(" -- supabase/functions ':!*.test.ts'`
 
-Key decisions and the evidence behind them:
+| Caller (call site) | What Gemini does | Output mode | Answer checked by | Triggered by |
+|---|---|---|---|---|
+| `matcher/index.ts:428` | Scores a `passed_filters` job against the master resume. Paced by `matcher/pacer.ts:22` (`MATCHER_MIN_CALL_GAP_MS`). | JSON schema | `_shared/match/scorer.ts`; unreadable answers via `matcher/fail-exit.ts` | `postscreen-drain.yml`, `run-one.yml`, `job-link-intake` |
+| `tailor/index.ts:249` | Rewrites the master resume for one `scored` job. | JSON schema | `_shared/tailor/validator.ts`, `_shared/tailor/tailorer.ts` | `postscreen-drain.yml`, `run-one.yml`, `job-link-intake` |
+| `cover-letter/index.ts:166` | Drafts a cover letter. | JSON schema | `cover-letter/parse-letter.ts` | `satellites.yml` |
+| `_shared/follow-up/nudge.ts:40` (from `follow-up/index.ts`) | Drafts a follow-up nudge for an old `applied` row. | JSON schema | `nudge.ts` | `satellites.yml` |
+| `interview-prep/index.ts:238` | Interview prep notes. | JSON schema | `_shared/interview-prep/` | `satellites.yml` |
+| `referral/index.ts:437` | Referral outreach message. | JSON schema | `referral/parse-reply.ts` | `satellites.yml` |
+| `scout-web/index.ts:67` | Finds ATS posting URLs with Google Search grounding (`tools: [{ google_search: {} }]`, `:64`). | Free text | `scout-web/core.ts` + `urls.ts`: every URL re-fetched from the live board | web Discovery page |
+| `job-link-intake/index.ts:241` | Extracts job fields from a pasted job page (`timeoutMs: 20_000`, `maxRetries: 2`). | JSON schema | `job-link-intake/extract.ts` | dashboard "Add a job by link" |
+| `resume-assist/index.ts:50` (options built in `assist.ts:2357`) | Resume chat: proposes and (server-side) applies edit ops. Streams. | JSON schema | `parseAssistOps()` in `assist.ts`; web `aiEdit.ts` refuses unknown op kinds | web review page |
 
-| Date | Decision | Why |
-|---|---|---|
-| 2026-09 (plan) | Key pool lives in Postgres, not in TypeScript. | Edge Functions are stateless isolates. An in-memory round-robin cursor starts at key 1 in every isolate, so all keys would behave like one (`pool.ts` header). |
-| 2026-09 (plan) | No hard-coded quota number. | Google no longer publishes free-tier limits. The pool is reactive: use a key until it 429s, believe its `retry_after`, move on. The only human gate is `system_settings.gemini_daily_call_budget`. |
-| 2026-10-05 | Key goes in the `x-goog-api-key` header, never the URL; rotate past rejected keys (7ffc22a). | A URL leaks into logs, stack traces and error text. |
-| 2026-10-05 | Retry transient 5xx and network errors (409d226). | `gemini-3.8-flash` gave intermittent 503s and the old code gave up after one call. |
-| 2026-10-06 | Teja disabled keys 12-20. | Since 2026-10-05 they answer 403 `PERMISSION_DENIED` "project denied access". One run spent all 4 attempts on dead keys. Keys 1-11 stay live. |
-| 2026-10-06 | Optional `GEMINI_FALLBACK_MODEL`, and budget-capped overload backoff (16eb099). | A probe showed a 503 "high demand" is per MODEL, not per key. Rotating keys does not help; switching model does. Teja set `GEMINI_MODEL=gemini-3.5-flash-lite`, and the first live application then tailored and audited clean. |
-| 2026-10-09 | Failures carry HTTP status and a redacted detail (d76907e). Pool functions not executable by `anon` (a625d91). | Debuggable failures; no anonymous surface. |
-| 2026-10-23 | A 400 `API_KEY_INVALID` rotates and cools the key (4327531). | A key deleted at Google answers 400, not 403. |
-| 2026-10-31 | Token-cost controls (`maxOutputTokens`, `thinkingLevel`) added for resume-assist (74fa743). | Thinking tokens are billed as output. A cap bounds the worst-case cost of one call. |
-| 2026-11-01 | Batch workflows pace pages at 45 s, 90 s after a quota error (65aafde). | A 429 on every key looked like the daily quota was gone. It was the per-minute window: ~10 calls every ~20 s over 11 keys. |
-| 2026-11-02 | Teja asked for usage logging "both the call count and the token counts" (gap W41). Shipped as `gemini_usage` (fe0912c, 2026-11-04). | No way to see spend per agent before. |
+**Not LLM callers:** `auditor` (deterministic detector in `_shared/audit/`), `screener`,
+`normalizer`, `scout-ats`, `gmail-sync`, `skill-gap`. The worker and `apps/web` make no Gemini call.
 
-## How it works
-
-### Who calls Gemini
-
-Grep that regenerates this list:
-`git grep -n "gemini/client" -- supabase/functions ':!*.test.ts'`
-
-| Caller | What Gemini does | Output mode | Prompt lives in | Answer checked by | Triggered by |
-|---|---|---|---|---|---|
-| `matcher` | Scores a `passed_filters` job against the master resume. | JSON schema | `_shared/match/prompt.ts` | `_shared/match/scorer.ts` + `rubric.ts`; unreadable answers handled by `matcher/fail-exit.ts` | `postscreen-drain.yml`, `pregate-sweep.yml`, `run-one.yml`, `job-link-intake` |
-| `tailor` | Rewrites the master resume for one `scored` job; one extra one-shot rewrite call for bullets that failed only on untraceable words (87098fc). | JSON schema | `_shared/tailor/prompt.ts` | `_shared/tailor/validator.ts` (every ref must resolve against the pinned master), `_shared/tailor/tailorer.ts` | `postscreen-drain.yml`, `run-one.yml`, `job-link-intake` |
-| `cover-letter` | Drafts a cover letter. | JSON schema | `cover-letter/cover-letter-prompt.ts` | `cover-letter/parse-letter.ts` | `satellites.yml` (daily cron) |
-| `follow-up` | Drafts a follow-up nudge for an `applied` row older than seven days. | JSON schema | `_shared/follow-up/prompt.ts` (called from `_shared/follow-up/nudge.ts`) | `nudge.ts` | `satellites.yml` |
-| `interview-prep` | Builds interview prep notes. | JSON schema | `_shared/interview-prep/prompt.ts` | `_shared/interview-prep/prep-generator.ts` | `satellites.yml` |
-| `referral` | Drafts a referral outreach message. | JSON schema | inline in `referral/index.ts` | `referral/parse-reply.ts` | `satellites.yml` |
-| `scout-web` | Finds Greenhouse/Lever/Ashby posting URLs with Google Search grounding. | Free text + `tools: [{ google_search: {} }]` | inline in `scout-web/index.ts` | `scout-web/core.ts` + `urls.ts`: every URL is fetched from the live board before storage | web Discovery page (`apps/web/src/features/discovery/WebScoutPanel.tsx`) |
-| `job-link-intake` | Extracts job fields from a pasted job page. | JSON schema | `job-link-intake/extract.ts` (`buildExtractPrompt`) | `job-link-intake/extract.ts` shape check | dashboard "Add a job by link" |
-| `resume-assist` | Proposes resume edit ops on the review page AI box. | JSON schema | `resume-assist/assist.ts` (`buildAssistPrompt`) | `parseAssistOps()` in `resume-assist/assist.ts`; the web's `apps/web/src/features/approval/aiEdit.ts` also refuses unknown op kinds | web review page |
-
-**Not an LLM caller:** the `auditor` is deterministic code (`auditApplication`
-in `supabase/functions/auditor/`). `PROJECT_PLAN.md` still lists it as
-"Edge Fn, Gemini"; the code wins. `screener`, `normalizer`, `scout-ats`,
-`gmail-sync` and `skill-gap` also make no Gemini call.
-
-### One call, step by step
+## One call, step by step
 
 ```mermaid
 flowchart TD
-  A[caller: generateGeminiContent] --> B{tools AND responseSchema?}
+  A[generateGeminiContent] --> B{tools AND responseSchema?}
   B -- yes --> X[invalid_request, no key spent]
   B -- no --> C[resolve model: option, GEMINI_MODEL, GEMINI_DEFAULT_MODEL]
   C --> D[claim_gemini_key RPC: kill switch, daily budget, pick key]
   D -- null --> Y[all_keys_cooling / no_keys_configured]
   D -- index --> E[read GEMINI_API_KEY_NN from env]
-  E --> F[pacer: >= 500 ms since last call in this isolate]
-  F --> G[POST generateContent, 25 s timeout]
+  E --> F[pacer: min gap since last call in this isolate]
+  F --> G[POST generateContent, per-attempt timeout]
   G --> H[write one gemini_usage row]
   H --> I{status}
   I -- 200 --> J{non-empty text part?}
   J -- yes --> OK[ok: report success]
   J -- no --> Z[empty_response, terminal]
-  I -- 429 --> R1[cool key by retry_after, retry]
-  I -- 401/403/400 key invalid --> R2[cool key 3600 s, retry]
+  I -- 429 --> R1[cool key, retry on next key]
+  I -- 401/403/400 API_KEY_INVALID --> R2[cool key 3600 s, retry]
   I -- 404 --> T1[model_not_found, terminal]
-  I -- 0/500/502/503/504 --> R3[backoff; first 503 on primary switches to fallback; retry]
+  I -- 0/500/502/503/504 --> R3[backoff; maybe switch model; retry]
   R1 --> D
   R2 --> D
   R3 --> D
 ```
 
-Every retry **claims again**. That is on purpose: the claim is where the kill
-switch and the daily budget are checked, so a long retry loop cannot run past
-either.
+Every retry **claims again** (`client.ts:594`). The claim is where the kill switch and the daily
+budget are checked, so a retry loop cannot run past either.
 
-### Model selection
+## Model selection: `GEMINI_MODEL` and `GEMINI_FALLBACK_MODEL`
 
-`resolveModel()` in `client.ts` picks, in order:
+`resolveModel()` (`client.ts:760`) picks, in order: the caller's `options.model` (no production
+caller sets it), the **`GEMINI_MODEL`** Supabase secret, then `GEMINI_DEFAULT_MODEL`
+(`client.ts:755`). A blank secret counts as unset.
 
-1. `options.model` from the caller. No production caller sets it.
-2. The `GEMINI_MODEL` Supabase secret.
-3. `GEMINI_DEFAULT_MODEL` in `client.ts` (`"gemini-3.8-flash"` at 2a9ac31).
+**The code default is not what runs live.** The live model is whatever the `GEMINI_MODEL` secret
+holds. `supabase secrets list` shows only sha256 digests, so identify it by hashing candidate ids:
 
-**The code default is not what runs live.** Measured 2026-10-31: the
-`GEMINI_MODEL` secret was `gemini-3.5-flash-lite` and `GEMINI_FALLBACK_MODEL` was
-`gemini-3.6-flash`. Secrets are shown only as sha256 digests. To re-measure,
-run `supabase secrets list --project-ref xynqxekcqizwhtskzqrq` (with
-`SUPABASE_ACCESS_TOKEN` unset), hash candidate ids with
-`printf '%s' <model-id> | sha256sum`, and compare.
+```bash
+env -u SUPABASE_ACCESS_TOKEN supabase secrets list --project-ref xynqxekcqizwhtskzqrq
+printf '%s' <model-id> | sha256sum     # compare with the GEMINI_MODEL / GEMINI_FALLBACK_MODEL digests
+```
 
-`GEMINI_FALLBACK_MODEL` has **no default**. Unset means "never switch". Only a
-503 on the primary switches, and only once per call. A 503 on the fallback has
-nowhere further to go.
+`resolveFallbackModel()` (`client.ts:774`) reads **`GEMINI_FALLBACK_MODEL`**. It has **no default**:
+unset means "never switch". A fallback equal to the primary is treated as unset (`client.ts:419`).
 
-A 404 means the model id is retired or wrong. The previous default,
-`gemini-1.5-flash`, was shut down 2025-09-29 and every call 404'd. The fix is a
-secret change, not a deploy.
+### S30: switch and switch back (`515985a1`)
 
-### Key pool
+In the transient branch (`client.ts:600-617`):
 
-- **Values:** Supabase secrets `GEMINI_API_KEY_01` ... `GEMINI_API_KEY_NN`.
-  Zero-padded so string sort equals numeric sort. `discoverConfiguredKeyIndices()`
-  scans 1-99, so adding a key needs no code change.
-- **State:** table `public.gemini_key_state`, one row per user per key:
-  `enabled`, `cooldown_until`, `used_in_cycle`, `last_used_at`,
-  `requests_today`, `quota_date`, `consecutive_failures`, `last_error`.
-- **Claim:** `public.claim_gemini_key()` (current body in
-  `supabase/migrations/20260912001500_gemini_key_pool_cycle_randomization.sql`).
-  It is `security invoker`, so RLS keeps each user to their own keys.
-  1. Read `system_settings` for this user. `system_enabled` false or missing
-     returns NULL (the **kill switch**).
-  2. If `gemini_daily_call_budget` is set and `gemini_calls_today` has reached
-     it, return NULL. The day is the **Pacific** day (`pacific_today()`),
-     because Google resets quota at Pacific midnight.
-  3. Pick an enabled, not-cooling key not yet used in this cycle. Key 1 goes
-     first in each cycle; the rest are in random order. When every key is used,
-     the cycle resets.
-  4. Bump `requests_today` and `gemini_calls_today`. Return the key index.
-- **Report:** `public.report_gemini_result(key_index, success, retry_after_seconds, error)`
-  runs after every attempt. Success clears the failure streak. A 429 sets
-  `cooldown_until` from `retry_after`. A transient 5xx passes NULL and leaves
-  the cooldown alone, because the outage is the model's, not the key's.
-- **429 with no `retry_after`:** `cooldownFor429()` in `pool.ts` pauses the key
-  for `RATE_LIMIT_PAUSE_SECONDS` once it reaches `RATE_LIMIT_PAUSE_AFTER`
-  consecutive failures (this 429 included), read from
-  `gemini_key_state.consecutive_failures` (07067197). Before that, a key that
-  kept 429ing without a server delay was claimed again at once.
-- **Two NULLs:** `claimKey()` tells "all keys cooling / budget spent" (normal,
-  self-healing) apart from "no rows at all" (needs a human) with one extra count,
-  taken only on the NULL path.
-- **Disabled keys:** keys 12-20 are disabled for every user since 2026-10-06.
-  New signups get keys 1-11 enabled and 12-20 disabled
-  (`applyy_internal.seed_user_defaults`, migration
-  `20261009150000_seed_only_live_gemini_keys.sql`). The next dead key needs both
-  an UPDATE for existing users and a change to that constant.
+- **On the primary**, only a **503** switches to the fallback. 500/502/504 and network errors do not:
+  they are not "high demand".
+- **On the fallback**, **any** transient failure (0/500/502/503/504) switches **back** to the primary.
+- A switch can happen more than once per call. `maxRetries` bounds the loop.
+- Each switch logs `[gemini] <model> failed with <status>; switching to <model> for the next attempt`.
+- Only a move onto the fallback is reported to `onAttempt` as `reason: "fallback"`; going back is a
+  plain `retry`.
+
+Why (code comment, `client.ts:601-603`): live, the fallback answered 2 of 35 chat attempts while the
+primary answered 123 of 179, so the old one-way switch spent every remaining attempt on the worse
+model. Status: on main; deploy pending as of 2026-12-03.
+
+Batch callers: a switch gets only the short base wait, not the overload wait (`client.ts:651`).
+Interactive callers (`interactive: true`): a switch goes with no sleep (`client.ts:623`).
+
+A 404 means the model id is retired or wrong. It returns `model_not_found`, tagged with the model
+that 404'd (`client.ts:542-555`). Fix it with a secret change, not a deploy.
+
+## Key pool (by name)
+
+- **Values:** Supabase secrets `GEMINI_API_KEY_01` ... `GEMINI_API_KEY_NN`, prefix
+  `KEY_ENV_PREFIX` (`pool.ts:40`), zero-padded (`pool.ts:113`). `discoverConfiguredKeyIndices()`
+  scans 1 to `MAX_KEY_INDEX` (`pool.ts:46`, `:86`), so adding a key needs no code change.
+- **Transport:** the key goes in the `x-goog-api-key` header (`client.ts:1110`), never the URL.
+- **State:** table `public.gemini_key_state`, one row per user per key (`enabled`,
+  `cooldown_until`, `used_in_cycle`, `requests_today`, `consecutive_failures`, `last_error`, ...).
+- **Claim:** `public.claim_gemini_key()`, current body in
+  `supabase/migrations/20260912001500_gemini_key_pool_cycle_randomization.sql`:
+  1. `system_settings.system_enabled` false or missing returns NULL (the **kill switch**).
+  2. `gemini_daily_call_budget` reached by `gemini_calls_today` (Pacific day,
+     `gemini_budget_date`) returns NULL.
+  3. Picks an enabled, not-cooling key not yet used in this cycle (key 1 first, rest random). A
+     full cycle resets.
+  4. Bumps the counters and returns the key index.
+- **Report:** `public.report_gemini_result(key_index, success, retry_after_seconds, error)` after
+  every attempt. Success clears the streak; a cooldown is set only when a seconds value is passed.
+- **Two NULLs:** `claimKey()` counts the pool on a NULL claim to tell `all_keys_cooling` (normal,
+  self-healing) from `no_keys_configured` (needs a human) (`pool.ts:162-169`).
+- **Disabled keys:** dead keys are disabled per user (`enabled = false`); new signups are seeded by
+  `applyy_internal.seed_user_defaults` (migration `20261009150000_seed_only_live_gemini_keys.sql`).
+  The next dead key needs an UPDATE for existing users and a change to that seed.
 
 Check the live pool (read-only):
-`select key_index, enabled, cooldown_until, requests_today, consecutive_failures from gemini_key_state order by user_id, key_index`
 
-### Retry, backoff and timeouts
+```sql
+select key_index, enabled, cooldown_until, requests_today, consecutive_failures, last_error
+from gemini_key_state order by user_id, key_index;
+```
+
+## Retry, backoff and timeouts
 
 | Setting | Default | Where |
 |---|---|---|
-| Retries | 3 (so 4 attempts), shared by 429s, key rejections and transient errors | `callGeminiWithFailover` |
-| Per-attempt timeout | 25 000 ms (`AbortSignal.timeout`) | `generateGeminiContent` |
-| Short backoff | 1 s / 3 s / 7 s, +0-25% jitter | `BACKOFF_BASE_MS` |
-| Overload backoff | Retry-After, else up to 4 s / 16 s / 48 s, capped by the time budget | `OVERLOAD_BACKOFF_MS` |
-| Rejected-key cooldown | 3600 s, no sleep | `KEY_REJECTED_COOLDOWN_S` |
+| Retries | 3 (4 attempts), one budget shared by 429s, key rejections and transient errors | `client.ts:407` |
+| Per-attempt timeout | 25 000 ms (`AbortSignal.timeout`) | `client.ts:1009` |
+| Short backoff | 1 s / 3 s / 7 s, +0-25 % jitter | `BACKOFF_BASE_MS`, `client.ts:264` |
+| Overload backoff | Retry-After, else 4 / 16 / 48 s ceilings, capped by the caller's time budget | `OVERLOAD_BACKOFF_MS`, `client.ts:271` |
+| Interactive gaps | 500 ms each, 1500 ms total per call | `client.ts:211`, `:213` |
+| Rejected-key cooldown | 3600 s, no sleep | `KEY_REJECTED_COOLDOWN_S`, `client.ts:219` |
+| 429 without retry_after | 60 s pause on the 3rd consecutive failure | `RATE_LIMIT_PAUSE_AFTER` / `RATE_LIMIT_PAUSE_SECONDS`, `pool.ts:220`, `:225` |
 
-Worst case with defaults: 4 x 25 s plus backoff, about 114 s. That is close to
-the 150 s Edge Function kill, so callers shrink it:
+Callers shrink the worst case so a run ends before the Edge Function wall clock:
 
-- `matcher` and `tailor`: `_shared/agent/deadline.ts` plans each row's
-  `timeoutMs` / `maxRetries` from the time left in a 120 s budget, with a 10 s
-  safety margin. Rows run one after another; the deadline is checked only
-  between rows. `deadline.test.ts` reads `client.ts` and fails if the copied
-  defaults drift.
-- `job-link-intake`: `timeoutMs: 20_000`, `maxRetries: 2`.
-- `resume-assist` (`assist.ts`): `timeoutMs: 15_000`, `firstChunkTimeoutMs: 8_000`,
-  `maxRetries: 2`, `interactive: true`. 15 s replaced 20 s to fail fast;
-  `firstChunkTimeoutMs` applies to the streaming path only.
+- `matcher`, `tailor`: `deadline.ts` plans `timeoutMs` / `maxRetries` per row from the time left
+  in the budget, minus the safety margin. `deadline.test.ts` reads `client.ts` and fails if the
+  copied backoff table drifts.
+- `job-link-intake`: `timeoutMs: 20_000`, `maxRetries: 2` (`job-link-intake/index.ts:241`).
+- `resume-assist`: `timeoutMs: 15_000`, `firstChunkTimeoutMs: 8_000`, `maxRetries: 2`,
+  `interactive: true`, plus `maxOutputTokens` and `thinkingLevel` caps (`assist.ts:2357-2373`).
 
-### Streaming
+**Streaming:** a caller that passes `onText` gets `:streamGenerateContent?alt=sse`
+(`client.ts:1096`) and the accumulated text of candidate 0 as chunks arrive. `firstChunkTimeoutMs`
+cuts an attempt that sends no bytes in time (`client.ts:1099`, `:1114`). Only `resume-assist` streams.
 
-When a caller passes `onText`, `client.ts` calls
-`:streamGenerateContent?alt=sse` instead of `:generateContent`, and calls
-`onText` with candidate 0's accumulated text as chunks arrive. The parsed
-result has the same shape as the non-streaming body. `firstChunkTimeoutMs`
-cuts an attempt that sends no bytes in time and tries the next key. The only
-caller today is `resume-assist` (resume chat, 77ff4d03).
+**Outcome reasons** (`client.ts:119-142`): `all_keys_cooling`, `no_keys_configured`,
+`key_env_missing`, `claim_failed`, `rate_limited_all_retries_exhausted`, `model_not_found`,
+`invalid_request`, `upstream_unavailable`, `empty_response`, `http_error`.
 
-Outcome reasons a caller can see: `ok`, `invalid_request`, `all_keys_cooling`,
-`no_keys_configured`, `key_env_missing`, `claim_failed`,
-`rate_limited_all_retries_exhausted` (last failure a 429),
-`upstream_unavailable` (last failure transient), `model_not_found` (404),
-`http_error` (other terminal), `empty_response` (200 with no usable text).
+## 503 per model vs 429 per minute
 
-### Pacing and RPM
+- **503 "high demand" is per MODEL**, not per key. A controlled probe (2026-10-06, same key, same
+  body) showed a lighter model answering the identical request (`client.ts:161-163`). Rotating keys
+  does not help; switching model does. That is what `GEMINI_FALLBACK_MODEL` is for.
+- **429 on every key is usually the RPM window**, not the daily quota (2026-11-01). Probe one row
+  before declaring the day lost. The free tier allows roughly 15 RPM per model.
+- Pacing: `defaultGeminiPacer` keeps 500 ms between calls **per isolate** (`client.ts:96`);
+  the matcher uses its own 5 s pacer (`matcher/pacer.ts:22`); `postscreen-drain.yml` pauses 45 s
+  after each page and longer after a page with errors (`postscreen-drain.yml:80`, `:206`).
 
-The free tier allows roughly **15 requests per minute** per model. Two layers
-handle this:
+## Output validation
 
-1. **In the client:** `defaultGeminiPacer` keeps at least 500 ms between calls.
-   It is per isolate only. Two isolates do not see each other.
-2. **In the workflows:** the batch callers pace themselves.
-   `postscreen-drain.yml` waits 45 s after each page and
-   90 s after a quota error page. The matcher page is 10 rows, the tailor page 3.
+The client checks only transport shape: a 200 must carry a non-empty text part, else
+`empty_response` (`client.ts:1205`). Each caller validates its own answer:
 
-Lesson from 2026-11-01: a 429 on every key is usually the per-minute window,
-not the daily quota. Probe with one row before declaring the day lost.
+- **JSON mode:** `responseSchema` adds `responseMimeType: "application/json"` (`client.ts:1038`).
+  The schema is a request, not a guarantee, so callers still parse and shape-check.
+- **Grounding and JSON never mix:** `tools` + `responseSchema` returns `invalid_request` before a
+  key is claimed (`client.ts:1017-1022`).
+- **Fabrication cannot be expressed:** every tailored bullet carries a `ref` to a master node, and
+  the validator resolves every ref and number against the pinned master.
+- `thinkingLevel` is a closed union `low | medium | high`; `"minimal"` is left out because the
+  code-default model answers it with a 400 (`client.ts:822-824`).
 
-### Output validation
+## Usage logging
 
-The client checks only transport-level shape: a 200 must have
-`candidates[0].content.parts` with at least one non-empty string `text`.
-Otherwise it returns `empty_response` (no retry, key not blamed). A 200 with a
-body that is not JSON is a terminal `http_error`, not a retried network error.
+`public.gemini_usage` (migration `20261104200000_gemini_usage_log.sql`): one row per **attempt**,
+written by `recordUsage()` (`client.ts:347`) before the outcome is branched on. Stores agent
+(from `Deno.mainModule`), key index, model, outcome and token counts (NULL when Google sent none).
+A failed or slow (> 1000 ms, `client.ts:307`) write is dropped with a `[gemini-usage]` warning; the
+Gemini answer still goes through. Queries: `docs/tooling/2026-11-02-gemini-usage.md`.
 
-Each caller then validates its own answer. Main patterns:
+```sql
+select agent, model, outcome, count(*) from gemini_usage
+where created_at > now() - interval '1 day' group by 1,2,3 order by 4 desc;
+```
 
-- **JSON mode with a schema.** Callers pass `responseSchema`; the client adds
-  `responseMimeType: "application/json"`. The schema is a request to the model,
-  not a guarantee, so each caller still parses and shape-checks.
-- **Untrusted text is fenced.** `_shared/match/prompt.ts` and
-  `_shared/tailor/prompt.ts` keep scraped posting text out of the instruction
-  region, in a labelled block. Tests check this by string search.
-- **Fabrication cannot be expressed.** A tailored bullet must carry a `ref` to a
-  master node, and `validateTailoredProfile()` resolves every ref and every
-  number against the pinned master version. One lie refuses the whole tailoring.
-  This runs before the auditor, so a catchable fabrication never costs a call.
-- **Grounding and JSON mode never mix.** The client refuses
-  `tools` + `responseSchema` as `invalid_request` before claiming a key.
-  scout-web uses grounding, so it takes free text and keeps only URLs that pass
-  a live board check.
-- **Matcher strikes.** An unreadable answer is a first strike and the row is
-  retried. A second strike in a later run fails the row
-  (`matcher/fail-exit.ts`, d57eb2d). Rows the tailor would refuse anyway are
-  failed before any call (4d57ce0).
+## Edge cases and failure modes
 
-### Usage logging and cost
-
-Table `public.gemini_usage` (migration `20261104200000_gemini_usage_log.sql`):
-one row per **attempt**, so `count(*)` equals what the pool counted. It stores
-agent (from `Deno.mainModule`), key index, model, outcome and Google's token
-counts (`prompt_tokens`, `output_tokens`, `thoughts_tokens`, `total_tokens`;
-NULL when Google sent none). Append-only; RLS per user. A failed or slow
-(>1000 ms) write is dropped with `console.warn("[gemini-usage] ...")` and the
-Gemini call still goes through. Queries are in
-`docs/tooling/2026-11-02-gemini-usage.md`.
-
-Cost notes:
-
-- Everything runs on free-tier keys. There is no paid billing in the code path.
-  The real limits are RPM, requests per day, and `gemini_daily_call_budget`.
-- Thinking tokens count inside `maxOutputTokens` and are billed as output.
-  `resume-assist` caps output at 2048 tokens and thinking at `"low"`. No other
-  caller sets `generation`, so their request bodies are unchanged.
-- `thinkingLevel` is a closed union (`low | medium | high`). `"minimal"` is left
-  out because `gemini-3.8-flash` answers it with a 400. Check the live model
-  before adding any `generationConfig` field.
-- The biggest saving is upstream: the screener drops most jobs before the
-  matcher, so only survivors cost a call (PROJECT_PLAN.md: "40 LLM calls
-  instead of 400").
+| Case | What the code does | Where |
+|---|---|---|
+| Malformed / non-JSON 200 body | Executor returns status 200 + `invalid JSON body`; loop returns terminal `http_error`, no key blamed, no retry. | `client.ts:1138`, `:674-683` |
+| 200 with no usable text (safety block) | Terminal `empty_response`, key not blamed; detail can name `promptFeedback.blockReason`. | `client.ts:1205`, `:962` |
+| JSON that parses but has the wrong shape | Not handled in the client. Each caller's parser rejects it (e.g. matcher strike via `matcher/fail-exit.ts`). | `client.ts` checks only text presence |
+| Timeout | `AbortSignal.timeout` fires; status 0 with `timeout after <ms>ms`; treated as transient: retried on the next key, logged as `timeout` in `gemini_usage`. | `client.ts:1161-1167`, `:336`, `:583` |
+| Streaming answer silent too long | `firstChunkTimeoutMs` aborts the attempt; transient retry. | `client.ts:1099`, `:1114` |
+| 403 / 401 key denied | Key cooled `KEY_REJECTED_COOLDOWN_S`, no sleep, rotate. Same for a 400 whose `details[].reason` is exactly `API_KEY_INVALID`. | `client.ts:566-574`, `:240-250` |
+| Any other 400 (malformed request) | Terminal `http_error`, recorded against the key, no rotation. | `client.ts:689-715` |
+| 429 RPM / quota | Cool the key by Retry-After (header, HTTP date, or `RetryInfo.retryDelay`); without one, a 60 s pause once the key's streak reaches 3; rotate. Last failure a 429 => `rate_limited_all_retries_exhausted`. | `client.ts:505-533`, `pool.ts:233-251`, `:259-302`, `client.ts:741` |
+| 503 model overload | No key cooldown (model, not key). Switch to fallback if set; batch: budget-capped overload backoff; interactive: no sleep on switch. Last failure transient => `upstream_unavailable`. | `client.ts:583-668`, `:733` |
+| Fallback fails too (switch back, S30) | Any transient failure on the fallback switches back to the primary; can alternate until `maxRetries` runs out. | `client.ts:604-617` |
+| Fallback not configured | No switch; retries stay on the primary. | `client.ts:419-422`, `:774-781` |
+| All keys exhausted / cooling | `claim_gemini_key()` returns NULL; `claimKey()` counts rows to return `all_keys_cooling` or `no_keys_configured`; loop exits at once with that reason. | `pool.ts:162-169`, `client.ts:447-464` |
+| Kill switch off / daily budget spent | Same NULL claim, so the same `all_keys_cooling` reason. Not distinguished from cooling keys in the outcome. | migration `20260912001500`, claim body |
+| Key index claimed but secret missing | `key_env_missing` with the index. | `pool.ts:151` |
+| Pool RPC error | `claim_failed` with the DB message. | `pool.ts:142` |
+| Retired / wrong model id | Terminal `model_not_found`, no key blamed, tagged with the model. | `client.ts:542-555` |
+| `gemini_usage` write fails or hangs | Warn and continue; answer kept. | `client.ts:381-399` |
+| Concurrent isolates bursting | Not handled: the pacer is per isolate (`client.ts:96`); only workflow gaps and Google's 429s protect the RPM window. | `client.ts:57-93` |
 
 ## Rules and guardrails
 
-- **Every Gemini call goes through `generateGeminiContent()`.** No caller builds
-  its own fetch. No caller names a model.
-- **The kill switch and budget live in SQL** (`claim_gemini_key()`), so an agent
-  that forgets to check them still cannot get a key.
-- **The key never appears in a URL or a log.** Header only;
-  `failure-message.ts` redacts key-shaped strings and `key=` query params.
-- **Never combine grounding and a response schema.**
-- **A 200 is not an answer.** Empty or blocked answers are failures.
-- **Re-measure, do not trust stored facts.** The live model, the live key
-  count and the quota windows all changed during the project. Re-check them
-  before acting.
-- **Deploy order for usage logging:** migration first, then the Gemini
-  functions. Code deployed before the table exists only logs a warning.
-- **Do not add a hard-coded quota number.** Google changes them without notice.
+- Every Gemini call goes through `generateGeminiContent()`. No caller builds its own fetch or names a model.
+- Kill switch and budget live in SQL (`claim_gemini_key()`), so a caller that forgets them still gets no key.
+- The key never appears in a URL or log. Header only; failure text is redacted.
+- Never combine grounding and a response schema.
+- A 200 is not an answer: empty or blocked answers are failures.
+- No hard-coded quota number. Google changes limits without notice.
+- Deploy order for a new `gemini_usage` column: migration first, then the functions.
+- Re-measure the live model, key pool and quota windows before acting on a stored fact.
 
-## Known gaps and open questions
+## Known gaps
 
-- **Stale comments in the code:**
-  - `pool.ts` says the claim is "least-recently-used". The live SQL since
-    `20260912001500` is "key 1 first, then random without replacement per
-    cycle". `last_used_at` is still written but does not pick the key.
-  - `pool.ts` says `tables.ts` declares `claim_gemini_key` as
-    `{ key_index: number }`. `packages/shared-types/src/tables.ts` was corrected
-    on 2026-09-10 and now says `number`.
-  - `deadline.ts` cites `gemini/client.ts:186` for `BACKOFF_BASE_MS`; it is
-    now near line 235. The drift test reads source, not line numbers, so the
-    guard still works.
-- **PROJECT_PLAN.md lists the Auditor as a Gemini agent.** The auditor makes no
-  LLM call.
-- **Pacer is per isolate.** Concurrent invocations (web clicks plus a workflow)
-  are not paced against each other. Only the workflow gaps and Google's 429s
-  protect the RPM window.
-- **Same-key retry is not possible.** A 503 is per model, but each retry claims
-  a new key. This is deliberate (budget and kill switch), but it spends a
-  `requests_today` on a fresh key each time.
-- **Disabled-key secrets** `GEMINI_API_KEY_12..20` still exist in Supabase.
-  Deleting them is optional housekeeping.
-- **Free tier only.** There is no cost alarm on tokens; `gemini_usage` is the
-  data, but nothing reads it on a schedule.
-- **Open question:** should `GEMINI_DEFAULT_MODEL` match the live
-  `GEMINI_MODEL` secret, so a deleted secret does not silently switch the
-  pipeline to a different model with different `thinkingLevel` support?
+- `pool.ts:11` and `:18` still say the claim is least-recently-used. The live SQL since
+  `20260912001500` is "key 1 first, then random without replacement per cycle".
+- Same-key retry is not possible: a 503 is per model, but each retry claims a new key (deliberate,
+  for budget and kill switch), spending a `requests_today` each time.
+- No scheduled reader of `gemini_usage`; no token cost alarm.
+- Open question: should `GEMINI_DEFAULT_MODEL` match the live `GEMINI_MODEL` secret, so a deleted
+  secret does not silently change the model (and its `thinkingLevel` support)?
 
 ## Related docs
 
-- [Pipeline end to end](../architecture/pipeline-end-to-end.md)
-- [Schema and status graph](../db/schema-and-status-graph.md)
-- [Edge functions](../functions/README.md)
-- [Web app features](../features/web-app.md)
 - [CI and workflows](../ops/ci-and-workflows.md)
+- [Deploy and release](deploy-and-release.md)
+- [Security model](security-model.md)
 - [Gemini usage log queries](../tooling/2026-11-02-gemini-usage.md)
-- [Agents](../architecture/agents.md)

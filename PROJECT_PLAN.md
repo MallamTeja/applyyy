@@ -576,8 +576,10 @@ now return `drop: false` **with** a warning naming the missing column (`grep -n
 "skipped:" supabase/functions/_shared/filter/cascade.ts`); the screener and both
 scouts persist those warnings into `agent_runs.error_detail`
 (`_shared/screen/run-summary.ts`) and the Health page shows them. They are visible
-now. They still cannot fire. Evidence and the per-rule breakdown:
-[`docs/screener/2026-09-17-screener-wiring.md:220-240`](docs/screener/2026-09-17-screener-wiring.md).
+now. The cascade rules still have no producer for their columns, but since 515985a1 (2026-12-02) the
+screener's stage 0e (`screenDegree`) drops advanced-degree-required postings from the JD text without them:
+[docs/product/features/screening.md](docs/product/features/screening.md). The old per-rule breakdown is
+`git show 515985a1:docs/screener/2026-09-17-screener-wiring.md` (lines 220-240).
 
 **The worked example above is unaffected** — it drops on the **title blocklist**,
 which genuinely works. Stated explicitly because an earlier handoff said §8's
@@ -797,7 +799,7 @@ Pattern: **generator–critic separation** — never let the model that produced
 **The obvious paths are broken:**
 
 - **Gmail API + OAuth in "Testing" mode issues refresh tokens that expire after 7 days.** The Tracker would work for a week, silently stop, and need re-authorizing every Monday forever. `gmail.readonly` is a *restricted* scope, so publishing to production wants a verification review you do not want for a personal tool.
-- **IMAP + app password is out.** Since 14 March 2025 Google Workspace requires OAuth for third-party Gmail access. `campushub@mlrit.ac.in` is a Workspace account, so that door is closed — and a college admin can block third-party OAuth apps anyway.
+- **IMAP + app password is out.** Since 14 March 2025 Google Workspace requires OAuth for third-party Gmail access. `<college-workspace-email>` is a Workspace account, so that door is closed — and a college admin can block third-party OAuth apps anyway.
 
 > **Status 2026-11-08: built.** The script is `supabase/functions/_shared/apps-script/email-tracker.gs`
 > (pushed by `scripts/push-apps-script.sh`; setup in `docs/setup/gmail-tracker-apps-script.md`).
@@ -819,10 +821,10 @@ No GCP project, no consent screen, no restricted-scope verification, no 7-day ex
 
 > **When a platform's official integration path is heavy, check whether the platform has a first-party scripting surface that sidesteps the auth problem entirely by already running as you.** The same trick applies to Sheets, Calendar and Drive.
 
-**DECIDED — the tracker mailbox is `tejamallam00@gmail.com`**, confirmed by
+**DECIDED — the tracker mailbox is `<portal-gmail>`**, confirmed by
 Teja directly on 2026-09-09. It survives graduation, no admin can block it, and
 recruiters replying to an address he loses access to in a year is a real failure
-mode. `campushub@mlrit.ac.in` is **not** a candidate and should not be revisited
+mode. `<college-workspace-email>` is **not** a candidate and should not be revisited
 as one: it is a Google Workspace account, which is one of the four reasons the
 Gmail API path is dead. It appears in this project only as Teja's Claude Code
 account identity.

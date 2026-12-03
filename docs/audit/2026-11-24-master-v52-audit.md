@@ -25,7 +25,7 @@ Work item: **S42** in `docs/handoff/2026-11-12-1305-pending-tasks.md`. Every mas
 13. Docker is missing from the deploy text (the ruling says Vercel/AWS/Docker). It appears only as a tag.
 14. The B.Tech runs 2024–2027 after a 2021–2024 Diploma. Fix: add "(Lateral Entry)".
 15. No Relevant Coursework line (DBMS/OS/CN/OOP/DSA sit in skills), and no "B.Tech 2027 / available from" line in the summary.
-16. The phone has no country code. Fix: "+91 93922 56662".
+16. The phone has no country code. Fix: prefix the country code to the phone on the master profile.
 17. Certifications have no dates. 3 of 5 have no verify link (IBM SQL, Brainovision Java Full Stack, Infosys R).
 18. "Build With India Hackathon" has no year. "Power BI Workshop" claims "2nd place among 600+". Fix: rename it to the competition's real name.
 

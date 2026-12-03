@@ -20,7 +20,7 @@ version later. The same reasons are in `email-tracker.gs:15-20` and `PROJECT_PLA
 2. **`gmail.readonly` is a restricted scope.** Moving the consent screen to production to
    fix (1) starts a verification review. That is too much for a personal tool.
 3. **IMAP with an app password is closed for Workspace accounts since 14 March 2025.** This
-   matters because `campushub@mlrit.ac.in` is a Workspace account.
+   matters because `<college-workspace-email>` is a Workspace account.
 4. **A Workspace admin can block third-party OAuth apps.** The college's IT could switch the
    tracker off.
 
@@ -38,7 +38,7 @@ It runs on Google's servers for free.
 ### Division of work: the script is a dumb pipe
 
 ```
-Gmail (tejamallam00@gmail.com)
+Gmail (<portal-gmail>)
    |  Apps Script: hourly trigger (applyyInstallTrigger)
    |             + on-demand sync (doPost, called by gmail-sync, 60 s cooldown)
    |  sends: headers + plain body cut to 4096 chars
@@ -59,11 +59,11 @@ classification (`email-tracker.gs:9-13`). The classifier is a normal unit under 
 
 ## Mailbox: decided
 
-**`tejamallam00@gmail.com`**, Teja's personal address. Decided 2026-09-09.
+**`<portal-gmail>`**, Teja's personal address. Decided 2026-09-09.
 
-Not `campushub@mlrit.ac.in`: it is a Workspace account (reason 3), its admin can revoke
+Not `<college-workspace-email>`: it is a Workspace account (reason 3), its admin can revoke
 access (reason 4), and Teja loses it when he graduates, with every application's email
-trail. `campushub@mlrit.ac.in` is only a Claude Code account identity here, never a
+trail. `<college-workspace-email>` is only a Claude Code account identity here, never a
 candidate mailbox.
 
 ## Ban risk: none
@@ -248,7 +248,7 @@ deploys the intake and migration **first**, then pushes the script.
 `clasp` ships code only. Triggers and Script Properties live in the Google project and stay
 as they are. Do these only when they are missing or wrong:
 
-1. Open https://script.google.com signed in as `tejamallam00@gmail.com`, then the applyy
+1. Open https://script.google.com signed in as `<portal-gmail>`, then the applyy
    email-tracker project.
 2. **Project Settings, then Script Properties:** check the table above.
 3. Select `applyyTestConnection`, then **Run**. Approve the Google permission prompt if it

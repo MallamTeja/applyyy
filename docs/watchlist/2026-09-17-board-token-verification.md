@@ -3,7 +3,7 @@
 > **Status 2026-11-08:** Superseded. The "three adapters" premise is gone: `supabase/functions/_shared/ats/registry.ts` now maps `greenhouse`, `lever`, `ashby` and `workday`; SmartRecruiters is OFF (robots ruling 2026-11-01); a Workable adapter is written but not registered. The watchlist is far larger than these 65 rows and was re-seeded several times (`supabase/snippets/*watchlist*`). Current truth: [harvest/README.md](../harvest/README.md). The body below is the original record, unedited.
 
 **Date:** 2026-09-17
-**Account:** `tejamallam00@gmail.com`
+**Account:** `<portal-gmail>`
 **Method:** live HTTP probes of candidate ATS board endpoints (detail in §3)
 **Result:** **23 of 65 pollable. 42 unreachable.**
 **Artifact:** `supabase/snippets/2026-09-17-seed-watchlist-verified.sql` — run by hand

@@ -1,287 +1,244 @@
 # Job discovery
 
-_Written 2026-11-08 against 2a9ac31._
+Current state from `origin/main` 515985a1 (2026-12-03). Line numbers point at that commit.
 
 ## What it is
 
-Job discovery is the first stage of applyyy. It finds job postings and stores each one
-once, as a row in `public.jobs`, with an `applications` row for Teja.
+Job discovery is the first stage of applyyy. It finds job postings, stores each one once as a
+row in `public.jobs`, and gives Teja one `applications` row per job. Scouted rows are screened
+the moment they are inserted, and the passes wait in the **Ready to tailor** lane for Teja.
 
-There are four ways a job enters the system:
+Four ways a job enters:
 
-| Path | What it reads | Who starts it | Code |
-| --- | --- | --- | --- |
-| ATS scout (main path) | Company job boards on Greenhouse, Lever, Ashby, Workday and iCIMS, listed in `company_watchlist` | GitHub cron (`scout.yml`), or the dashboard scan button | `worker/src/cli/scout.ts` (cron), `supabase/functions/scout-ats/` (dashboard) |
-| Remote-feed scout | Public remote-job feeds: RemoteOK, Jobicy, Arbeitnow | GitHub cron (`scout-remote.yml`) | `worker/src/cli/scout-remote.ts`, `worker/src/scout/remote-feeds.ts` |
-| Web scout | Gemini web search proposes Greenhouse/Lever/Ashby posting URLs; code checks each one on the live board | The Discovered page (`WebScoutPanel`) | `supabase/functions/scout-web/` |
-| Pasted job link | One link Teja pastes (careers page, LinkedIn/X post, ATS posting) | "Add a job by link" button on the Discovered page | `supabase/functions/job-link-intake/` |
+| Path | What it reads | Who starts it | Code | Born at |
+| --- | --- | --- | --- | --- |
+| ATS board scout (main path) | Company boards on Greenhouse, Lever, Ashby, Workday, iCIMS, listed in `company_watchlist` | Cron `scout.yml` (worker) or the dashboard Scan (edge) | `worker/src/cli/scout.ts`, [scout-ats](../../functions/scout-ats.md) | `passed_filters` / `dropped_filter` |
+| Remote-feed scout | RemoteOK, Jobicy, Arbeitnow JSON feeds | Cron `scout-remote.yml` | `worker/src/cli/scout-remote.ts`, `worker/src/scout/remote-run.ts`, `worker/src/scout/remote-feeds.ts` | `passed_filters` / `dropped_filter` |
+| Web scout | Gemini web search proposes Greenhouse/Lever/Ashby URLs; code verifies each on the live board | Discovered page, `WebScoutPanel` | [scout-web](../../functions/scout-web.md) | `discovered` |
+| Pasted job link | One link Teja pastes | "Add a job by link" on the Discovered page | [job-link-intake](../../functions/job-link-intake.md) | `passed_filters` (human edge), then on to approval |
 
-The scouts do not crawl the web. They read each board's own public JSON API.
-The watchlist is the funnel: no board token, no jobs.
+The scouts do not crawl the web. They read each board's own public API. The watchlist is the
+funnel: no board token, no jobs.
 
-## Why it exists
+## The rules that shape it
 
-**The problem.** The product goal is one human-approved pipeline that runs end to end:
-discover, screen, tailor, approve, submit, track. Everything after discovery can only be as
-good as what enters here. `PROJECT_PLAN.md` §13 keeps only fresh postings (a 3-day window),
-because recruiters read in arrival order. A small watchlist plus a short window gives
-"single digits per day". So supply was the binding constraint for a long time.
-
-**Key decisions and rulings**
-
-| Date | Ruling or decision | Effect |
+| Date | Ruling (Teja, quoted where recorded) | Effect in code |
 | --- | --- | --- |
-| 2026-09-17 | Catalog tokens were name guesses (`tcs`, `zomato`). Decision: every token needs a dated, measured verdict. | `companyCatalog.ts` carries a `verification` field per row. See `docs/watchlist/2026-09-17-board-token-verification.md`. |
-| 2026-09-17 | Teja ruled on `jobs.lever.co` and the robots user-agent. | `docs/robots/2026-09-17-robots-gate-design.md` §7. |
-| 2026-10-23 | Watchlist expansion: many new boards, each verified by a live GET. The first scout run after it added +921 `passed_filters` rows. | `docs/harvest/2026-10-23-watchlist-expansion.md`, commit `dd2560b`. |
-| 2026-10-23 / 10-24 | Greenhouse token `tcs` answered 200 with 92 jobs from Thornbury Community Services (UK), not Tata Consultancy Services. | Board-identity guard (`7501a95`, `10bfbc3`): a board that names a different company stores nothing. |
-| 2026-10-24 | Remote feeds run daily through the same safety and screening path as the ATS scout. | `e2fb026`, `446eb60`. |
-| 2026-10-31 | Teja: a pasted link is his choice, so "no more filter". | `job-link-intake` skips the screener, the matcher pre-gate and the score floor (`f5b3914`). |
-| 2026-11-01 | Teja ruled the scout runs twice a day, not every 6 hours (Actions minutes). A third run was added 2026-11-05 at 09:47 IST. | `401ab5c`, `f66a13c`. |
-| 2026-11-12 | The scout runs ten times a day (2 to 3 hour gaps), oldest-polled boards first. The Health threshold dropped to 12 h. | `06ab7913`. |
-| 2026-11-01 16:00 IST | Teja ruled "honor robots" for scouting. SmartRecruiters' `robots.txt` is `Disallow: /`, so SmartRecruiters is fully off. | SR rows disabled; adapter unregistered (`fc5097f`) and deleted (`2fe0264`, 2026-11-06); SR removed from the add-board forms (`8299ca5`, `a5f419e`). |
-| 2026-11-01 16:14 IST | Teja ruled a **401** `robots.txt` counts as "no rules" for board reads only (RFC 9309). This keeps Ashby, whose `robots.txt` answers 401. A 403 or a real `Disallow` still refuses. The applier stays strict. | `ad19be5`. |
-| 2026-11-01 ~17:19 IST | Teja ruled a link he **pastes** is a user-triggered fetch: no robots check for that URL and its redirects. The SSRF guard stays. | `job-link-intake` only. Scouts and applier stay strict. |
-| 2026-11-01 | Workday adapter added, discovery only. Applying on Workday goes to a human. | `1294acc`, `de5967f`, `docs/harvest/2026-11-01-workday-coverage.md`. |
-| 2026-11-01 18:13 IST | Teja: "I will just paste the link... no JD will be pasted by me... use playwright". | Link-only dialog plus a headless-browser fallback (`85ef531`, `api/render-job-page.ts`). |
-| 2026-11-05 | Teja: a pasted job outside the work-authorised countries asks before it is added; pasting a dropped job asks before reviving it. | `e63f979`, `ea85dc9`. |
-| 2026-11-05 15:27 / 15:31 IST | Teja ruled the database space fix is a tombstone (purge the text, keep the slim row), weekly, small batches, never on non-dropped rows. | `docs/db/2026-11-05-jobs-tombstone-policy.md`, `jobs-tombstone.yml`. |
-| 2026-11-07 | Dead postings must never reach approval or the bot. | Queue liveness (`e9b6c02`, `e053f72`) and feed liveness (`8f91837`, `87dd4e5`, `af7a410`). |
+| 2026-10-23 | A board token is data to verify, never a guess (`tcs` answered 200 with a UK healthcare company's jobs). | Identity guard before any write: `_shared/ats/identity.ts:112`, `boardRefusal` `_shared/ats/registry.ts:210`. |
+| 2026-11-01 16:00 IST | "Honor robots" for scouting. SmartRecruiters is `Disallow: /`, so it is fully off. | SR is not in `ADAPTERS` (`_shared/ats/registry.ts:55`). Never seed or re-enable an SR row. |
+| 2026-11-01 16:14 IST | A 401 `robots.txt` is "no rules" for board reads only (Ashby's API host). 403 and a real Disallow refuse. Applier stays strict. | Policy `scouting`, see [Robots gate](../../robots/robots-gate.md). |
+| 2026-11-01 ~17:19 IST | A pasted link is a user-triggered fetch: no robots check for it and its redirects. SSRF guard stays. | job-link-intake only. |
+| 2026-11-10 11:31 IST (W10) | "dont ever skip even though they are 1 mon 2 mont old"; per-company weekly cap removed ("remove it"). | No age cutoff anywhere in discovery or screening. Liveness (is the posting still there) is not an age rule. |
+| 2026-11-18 21:45 IST | "they don't need to directly reach approval, they need to go to ready to tailor; only the jobs which I add through the Add job link button need to go directly to the approval queue." 21:46: "no jd jobs also need to be in ready to tailor." | Scouted passes wait at `passed_filters`. `postscreen-drain.yml` runs the matcher/tailor/auditor only on manual dispatch; its schedule runs the approval-queue re-gate alone. |
+| 2026-11-24 (S16) | "Keep the last good robots.txt per host for 7 days and obey it; a host never read gets one slow retry per day." | Policy C. On main (515985a1); deploy pending as of 2026-12-03. Active in the worker scout and jd-refetch, not in scout-ats/scout-web (see Known gaps). |
 
 ## How it works
 
-### The flow
-
 ```mermaid
 flowchart TD
-  WL[company_watchlist rows] --> SC[ATS scout: cron or dashboard]
+  WL[company_watchlist] --> SC[ATS scout: worker cron or scout-ats Scan]
   RF[RemoteOK / Jobicy / Arbeitnow] --> RS[remote-feed scout]
   GW[Gemini web search] --> SW[scout-web: verify on live board]
   PL[Teja pastes a link] --> JL[job-link-intake]
-  SC --> RG{robots gate + identity guard}
-  RG -- refused --> X[board marked failed, nothing stored]
+  SC --> RG{robots gate + identity / emptied-board guard}
+  RG -- refused --> X[board failed, nothing stored]
+  RG -- robots unknown --> SK[board skipped, no failure counted]
   RG -- ok --> TI[toJobInsert: fingerprint + posted_at]
   RS --> TI
   SW --> TI
-  TI --> J[(jobs: one row per fingerprint)]
+  TI --> J[(jobs: one row per user + fingerprint)]
   J --> SCR{screener at insert}
-  SCR -- pass --> PF[applications: passed_filters]
-  SCR -- fail --> DF[applications: dropped_filter]
-  SCR -- screener unavailable --> D[applications: discovered]
-  D --> N[normalizer: deduped or dropped_duplicate]
-  JL --> PF2[passed_filters, then matcher, tailor, auditor run on the server]
+  SCR -- pass --> PF[passed_filters: Ready to tailor, waits for Teja]
+  SCR -- fail --> DF[dropped_filter + drop_reason]
+  SCR -- context unavailable --> D[discovered]
+  SW --> D
+  D --> N[normalizer, then screener]
+  JL --> PF2[passed_filters, then matcher, tailor, auditor on the server, stops at awaiting_approval]
 ```
 
 ### 1. The watchlist
 
-- Table: `company_watchlist`. One row = one company's board on one provider, named by the
-  board token (for example `stripe` in `boards.greenhouse.io/stripe`).
-- Edited on the Settings page `apps/web/src/features/settings/WatchlistPage.tsx`. One-click
-  adds come from `apps/web/src/features/settings/companyCatalog.ts`, where every token carries
-  a measured verification verdict.
-- Bulk seeds live in `supabase/snippets/*-seed-watchlist-*.sql` (dated files).
-- Only providers listed in `SELECTABLE_ATS_PROVIDERS` can be chosen for a new board.
-- Regenerate the current count, never quote it:
-  `select ats_provider, enabled, count(*) from company_watchlist group by 1, 2`.
+- Table `company_watchlist`: one row = one company's board on one provider, named by its token.
+- Edited on Settings, `apps/web/src/features/settings/WatchlistPage.tsx`. One-click adds come from
+  `apps/web/src/features/settings/companyCatalog.ts`; `SELECTABLE_ATS_PROVIDERS` (`:65`) limits
+  which providers a new board may use. Bulk seeds are dated files in `supabase/snippets/`.
+- Before adding a token: shape check, identity check (a bare 200 is not proof) and a `robots.txt`
+  probe with policy `scouting`. Workday robots rules are per site: check the exact site path.
 
 ### 2. ATS adapters
 
-All adapters satisfy one contract (`supabase/functions/_shared/ats/types.ts`) and are listed
-in one map, `ADAPTERS` in `supabase/functions/_shared/ats/registry.ts`.
+One contract (`supabase/functions/_shared/ats/types.ts`), one map: `ADAPTERS`
+(`supabase/functions/_shared/ats/registry.ts:48`). `supportedProviders()` (`:85`) is that map's
+keys, and both scouts select watchlist rows by it.
 
 | Provider | File | Notes |
 | --- | --- | --- |
-| Greenhouse | `_shared/ats/greenhouse.ts` | Only an `updated_at` date, so its date is never `exact`. Identity check is free: `company_name` arrives with the jobs. |
-| Lever | `_shared/ats/lever.ts` | Real `createdAt`. No company field, so no identity check is possible. |
-| Ashby | `_shared/ats/ashby.ts` | Real publish date. `robots.txt` answers 401 (allowed for scouting by the 2026-11-01 ruling). |
-| Workday | `_shared/scout/adapters/workday.ts` | POST-only list endpoint, 20 per page, `total` only on page one. Discovery only. A title-passing posting gets its description from the detail endpoint (`_shared/scout/workday-detail.ts`, capped by `WORKDAY_DETAIL_CAP`). |
-| iCIMS | `_shared/scout/adapters/icims.ts` | Added 2026-11-21 (`f7d9cb43`). Lists postings from the board's sitemap and reads each detail page's JSON-LD. Wired into both scouts through the shared registry. |
-| SmartRecruiters | removed | Off by the robots ruling. Git history keeps the old adapter. |
-| Workable | `_shared/scout/adapters/workable.ts` | Written, **not registered, not reachable**. |
-| Adzuna, Jooble | deleted | Deleted as dead code on 2026-11-18, with `_shared/scout/tiers.ts` and `_shared/scout/freshness.ts`. The `adzuna`/`jooble` values in the job source enum remain. |
+| Greenhouse | `_shared/ats/greenhouse.ts` | `updated_at` only, so its date is never `exact`. Reports a company name (identity check works). |
+| Lever | `_shared/ats/lever.ts` | Real `createdAt`. No company field: identity check is `no_signal`, not a refusal. |
+| Ashby | `_shared/ats/ashby.ts` | Real publish date. Its API host's robots.txt answers 401 (allowed for scouting). |
+| Workday | `_shared/scout/adapters/workday.ts` | POST-only list endpoint. Discovery only (applying goes to a human). New title-passing rows get their description from the detail endpoint, capped by `WORKDAY_DETAIL_CAP` (`_shared/scout/workday-detail.ts:45`). |
+| iCIMS | `_shared/scout/adapters/icims.ts` | Sitemap, then one detail page per job. Discovery only. |
+| SmartRecruiters | not registered | Off by the 2026-11-01 robots ruling. |
+| Workable | `_shared/scout/adapters/workable.ts` | Written, not registered, unreachable. |
 
-**Why one registry.** Adapters differ in field extraction, so that part is per adapter. But
-fingerprint and freshness must be the same for every source. So an adapter returns a
-`ParsedPosting`, and only `toJobInsert` in `registry.ts` can turn it into a `jobs` row. A job
-seen on two boards then gets one fingerprint, and `UNIQUE(user_id, fingerprint)` keeps one row.
-
-Adding a provider = one adapter file + one line in `ADAPTERS`. The scouts do not change.
+Only `toJobInsert` (`registry.ts:282`) turns a posting into a `jobs` row, so every source gets the
+same fingerprint (`_shared/normalize/fingerprint.ts:141`) and `UNIQUE(user_id, fingerprint)`
+keeps one row. Adding a provider = one adapter file + one line in `ADAPTERS`.
 
 ### 3. The two ATS scouts
 
-The same shared code runs in two places:
+Same shared code, two hosts:
 
-- **Cron scout** `worker/src/cli/scout.ts`, run by `.github/workflows/scout.yml`. Schedule
-  (re-checked 2026-11-21): ten runs a day, cron `17 0,2,5,7,10,12,14,17,19,22 * * *` UTC (`06ab7913`).
-  Read it live with `git grep -n "cron" .github/workflows/scout.yml`. GitHub cron is
-  best-effort and often starts late. The run stops starting new boards after
-  `SCOUT_BUDGET_MS` (12 minutes, `worker/src/scout/run-outcome.ts`). The boards it did not reach
-  go first next time (oldest `last_polled_at` first). Respects the `system_settings` kill switch.
-- **Edge scout** `supabase/functions/scout-ats/index.ts`, called from the dashboard scan
-  (`apps/web/src/data/discoveryService.ts`, `DiscoveryModal.tsx`).
+- **Worker cron scout** `worker/src/cli/scout.ts`, run by `.github/workflows/scout.yml`
+  (cron in the file; read it with `git grep -n cron .github/workflows/scout.yml`). Stops starting
+  new boards after `SCOUT_BUDGET_MS` (`worker/src/scout/run-outcome.ts:38`). Oldest
+  `last_polled_at` first, so unreached boards go first next run. Respects the kill switch.
+- **Edge scout** [scout-ats](../../functions/scout-ats.md), from the dashboard Scan
+  (`apps/web/src/data/discoveryService.ts:262`), plus its daily `?mode=liveness` sweep.
 
-Per board, both do the same steps:
+Per board, both:
 
-1. Fetch every page through the robots-gated transport (`collectBoardPages` /
-   `worker/src/scout/board-pages.ts`). A board is read whole or not at all.
-2. `evaluateBoardIdentity` (`_shared/ats/identity.ts`): refuse a board that reports a
-   different company.
-3. `boardRefusal` (`registry.ts`): refuse a soft-200 board that suddenly reads empty after
-   having jobs. `failureMark` records the failed poll.
-4. `toJobInsert` builds rows; `planJobUpsertGroups` (`_shared/screen/upsert-plan.ts`) makes
-   sure an omitted field never blanks a stored one.
-5. The screener runs **at insert** (`planScreenedApplications`,
-   `_shared/screen/screen-batch.ts`). The `applications` row is born at `passed_filters` or
-   `dropped_filter`. Only when the screener cannot load is it born at `discovered`, and the run
-   is flagged.
-6. Liveness (below) marks postings that left the board.
+1. Read every page through the robots-gated transport (policy `scouting`), or fail the board.
+   One request pacer spaces Workday/iCIMS requests (`_shared/http/request-pacer.ts`).
+2. Refuse a board that names a different company, or that suddenly reads empty after having jobs.
+3. Store new jobs (insert-only; `first_seen_at` is write-once) and refresh re-sighted ones.
+4. **Screen at insert** with `planScreenedApplications`
+   (`_shared/screen/screen-batch.ts:244`; worker call `worker/src/cli/scout.ts:468`; edge call
+   `scout-ats/index.ts:1068`). The `applications` row is born at `passed_filters` or
+   `dropped_filter` with a `drop_reason`. Only when the screener context cannot load is it born
+   at `discovered`, and the run reports `screener_not_run`. Every rule and drop code:
+   [screener](../../functions/screener.md), [Screening](screening.md).
+5. Run liveness (section 7).
 
-**Pacing and identity (2026-11-21, `8a99dbe6`).** Every request goes through one shared pacer,
-`_shared/http/request-pacer.ts`: 1 second per Cloudflare zone, used by the edge and the worker. Both
-send one honest user agent, `DEFAULT_USER_AGENT` in `_shared/http/transport.ts`, on robots.txt and the
-jobs request. A robots.txt that answers 429 or 5xx means "retry later", never a counted board failure
-(`eb56d28e`, `3951ba06`).
+The insert guard admits only `discovered`, `passed_filters`, `dropped_filter`
+(`supabase/migrations/20260917130000_guard_application_status_on_insert.sql:87`). Every later
+status goes through `advance_application_status()`.
 
 ### 4. Remote feeds
 
-`worker/src/scout/remote-feeds.ts` holds the three feed URLs and turns each item into a row.
-It is pure, so tests pin its rules. It uses the same apply-URL check, the same fingerprint and
-the same freshness policy as the ATS scout. It also cleans feed text: HTML becomes plain text,
-RemoteOK's double-encoded UTF-8 is repaired, and the Arbeitnow footer is removed
-(`8e732c6`, `301c5f6`, `fc58cb0`, `8801722`). Workflow: `scout-remote.yml`, daily at
-`30 1 * * *` UTC. Rows carry `ats_provider = 'other'`.
+`worker/src/scout/remote-feeds.ts` holds the three feed URLs and turns each item into a row with
+the same fingerprint and apply-URL check as the ATS scout. `ats_provider` comes from the apply
+URL's host (`detectAtsProvider`, `remote-feeds.ts:282`), else `other`. `remote-run.ts` screens
+through the same `planScreenedApplications`. A feed posting whose ATS twin already exists is
+queued at `dropped_filter` with reason `duplicate_of_ats:<id>` (`remote-run.ts:12`).
+Workflow: `scout-remote.yml`. The feed GETs are not robots-gated (see Known gaps).
 
 ### 5. Web scout
 
-`supabase/functions/scout-web/`. The rule: **the LLM proposes, deterministic code disposes.**
-Gemini with web search suggests Greenhouse/Lever/Ashby posting URLs. `core.ts` and `urls.ts`
-check every URL against the live board before anything is stored. Started from the Discovered
-page (`apps/web/src/features/discovery/WebScoutPanel.tsx`).
+[scout-web](../../functions/scout-web.md): the LLM proposes, deterministic code disposes. A URL is
+stored only if its shape is exact and its posting id is on the live board. Rows are born at
+`discovered` (not screened at insert); the [normalizer](../../functions/normalizer.md) and
+[screener](../../functions/screener.md) take them from there.
 
 ### 6. Pasted job link
 
-Files: `supabase/functions/job-link-intake/` (`handler.ts`, `index.ts`, `extract.ts`,
-`fetch-page.ts`, `pinned-get.ts`, `page-readers.ts`), web
-`apps/web/src/features/discovery/AddJobLinkPanel.tsx`, browser fallback `api/render-job-page.ts`
-(Vercel function, headless Chromium).
+[job-link-intake](../../functions/job-link-intake.md), web `apps/web/src/features/discovery/AddJobLinkPanel.tsx`.
+Teja pastes one URL. The page is read without a robots check (ruling 3, 2026-11-01) but through
+the SSRF guard. The application enters `passed_filters` by the `human` edge
+(`supabase/migrations/20261031200000_human_pasted_link_reenters_passed_filters.sql`), and the
+function runs matcher, tailor and auditor on the server. It still stops at `awaiting_approval`:
+the human approval gate is never skipped.
 
-1. Teja clicks **Add a job by link** on the Discovered page and pastes a URL.
-2. If the URL is a known ATS posting, the row is built from the board's own data. Otherwise
-   the page is fetched and read; if the page needs JavaScript, the Vercel render fallback reads it.
-3. **SSRF guard** (`fetch-page.ts`): redirects are followed by hand. Every hop is
-   shape-checked, DNS-resolved and refused if the address is private. The connection goes to
-   the checked IP (`pinned-get.ts`), so DNS rebinding cannot swap the address (closed 2026-11-02).
-4. The job is marked `jobs.discovered_via` containing `'manual'`. That marker tells the
-   screener, the matcher pre-gate and the score floor to stand aside.
-5. The application goes to `passed_filters` (human edge, migration
-   `20261031200000_human_pasted_link_reenters_passed_filters.sql`). The function then runs
-   matcher, tailor and auditor on the server (`e8ad559`).
-6. It still stops at `awaiting_approval`. **The human approval gate is never skipped.**
-7. Asks first when the job is outside the work-authorised countries (`e63f979`) or was
-   dropped before (`ea85dc9`). A paste of a tombstoned job clears `tombstoned_at` (`77f419a`).
-
-The bulk-links channel (`.github/workflows/ingest-links.yml` and the `worker/ingest/*.links.json`
-lists) was deleted on 2026-11-18 (Teja: "Delete it"). Links go in one at a time through the button.
-
-### 7. Dedupe and the normalizer
-
-- `supabase/functions/_shared/normalize/fingerprint.ts` builds the canonical key. It strips
-  legal-entity suffixes only (not words like "Technologies", which would merge different
-  employers) and maps renamed cities to one spelling.
-- `supabase/functions/_shared/normalize/posted-at.ts` is the one freshness policy. It has a
-  cold-start guard: a new board's whole back catalogue must not look "posted today".
-- `supabase/functions/normalizer/` moves `discovered` rows to `deduped` or
-  `dropped_duplicate`. Since the scouts screen at insert, it mostly handles the fallback path
-  (`discovered`). It runs only when called: `prescreen-drain.yml` (manual) or the dashboard.
-
-### 8. Liveness: dead postings
+### 7. Liveness: dead postings
 
 | Check | File | Rule |
 | --- | --- | --- |
-| Backlog liveness | `_shared/scout/liveness.ts` | A poll may mark jobs gone only when the poll is trustworthy and is the same board. A row outside the previous poll's basis waits `STALE_BACKLOG_MIN_AGE_MS` (14 days). Sets `jobs.disappeared_at`. The cron scout uses the same planner since `1341608` (`worker/src/scout/liveness-marking.ts`). |
-| Queue liveness | `_shared/scout/queue-liveness.ts` | For `awaiting_approval` and `approved` rows: closed needs two proofs, absent from a complete listing AND the posting endpoint says gone (404, or Workday `canApply: false`). Ashby: a fresh full-board read. Anything else is "unknown". |
-| Feed liveness | `_shared/scout/feed-liveness.ts` | For in-flight rows with no ATS (`other`, `unknown`): one proof, the posting page's own 404 or 410. Capped by `FEED_LIVENESS_CAP`, with a guard against a site that changes its URL scheme. |
+| Backlog liveness | `_shared/scout/liveness.ts:192` | A trusted, complete poll of the same board may mark absent rows `disappeared_at`. Drift and mass-disappearance guards refuse untrustworthy polls. Rows outside the previous poll's basis wait `STALE_BACKLOG_MIN_AGE_MS` (`:105`). |
+| Queue liveness | `_shared/scout/queue-liveness.ts` | `awaiting_approval` / `approved` rows: closed needs two proofs, absent from a complete listing AND the posting endpoint says gone (404, or Workday `canApply: false`). |
+| Feed liveness | `_shared/scout/feed-liveness.ts` | In-flight rows with no ATS (`other`, `unknown`): the page's own 404/410. A host where every probe says gone is reported, not retired. |
 
-Queue and feed liveness run on a dashboard scan and, since 2026-11-18, daily without a scan:
-`.github/workflows/scout-ats-daily.yml` (07:11 IST) calls `scout-ats?mode=liveness`, which only
-checks in-flight rows and writes `jobs.disappeared_at` plus `posting_closed` events. A robots.txt
-429 or 5xx skips that row for the run, like the Scan (`953eb770`).
+Queue and feed liveness run on each Scan and daily via `.github/workflows/scout-ats-daily.yml`
+(`scout-ats?mode=liveness`). Retired rows get an `application_events` note with
+`reason: posting_closed`.
 
-The Discovered page shows a "Posting gone" mark (`ae5eac5`).
+### 8. Dedupe, normalizer, tombstones
 
-### 9. Tombstones (database space)
+- `_shared/normalize/fingerprint.ts` builds the key; `_shared/normalize/posted-at.ts` is the one
+  posted-at policy, with a cold-start guard so a new board's back catalogue is not "posted today".
+  posted-at is shown, never used to drop a job.
+- [normalizer](../../functions/normalizer.md) moves `discovered` rows to `deduped` or
+  `dropped_duplicate`. It runs only when called (`prescreen-drain.yml` manual, or the dashboard).
+- Tombstones: `jobs-tombstone.yml` purges text of old dropped jobs, keeping the slim row and
+  fingerprint (`docs/db/2026-11-05-jobs-tombstone-policy.md`).
 
-`supabase/migrations/20261105200000_jobs_tombstone.sql` and `scripts/jobs-tombstone.mjs`, run
-weekly by `jobs-tombstone.yml` (`45 6 * * 0` UTC). Old `dropped_*` jobs lose
-`description_raw` and `raw_payload`; the slim row and fingerprint stay, so dedupe still works.
-A trigger keeps a tombstoned row slim until a writer clears `tombstoned_at`.
+### 9. The Discovered page
 
-### 10. The Discovered page
+`apps/web/src/features/discovery/DiscoveredJobsPage.tsx`, lanes in `discoveredList.ts:23`
+(`Lane = 'discovered' | 'ready'`), opening lane `ready` (`discoveredList.ts:365`).
 
-`apps/web/src/features/discovery/DiscoveredJobsPage.tsx`, list logic in `discoveredList.ts`.
-Two lanes, a closed union `Lane = 'discovered' | 'ready'`:
+- **Discovered** = `discovered` (unscreened).
+- **Ready to tailor** = `passed_filters`. Each card has **Send through pipeline** (the one
+  affordance that moves a scouted row on) and **Reject** (`passed_filters -> dropped_filter`,
+  human, with Undo; `rejectJob.ts`).
 
-- **Discovered** = status `discovered` (raw, unscreened).
-- **Ready to tailor** = status `passed_filters`. The page always opens here (Teja, 2026-11-01).
+## Edge cases and failure modes
 
-Each Ready card has **Reject** (`passed_filters` to `dropped_filter`, human, with Undo;
-`rejectJob.ts`). Descriptions render as plain text, never raw HTML (`2164ff0`, `jdText.ts`).
-The page also hosts the web scout panel and the "Add a job by link" button.
-`SourceBadge` shows one chip per distinct source (`3c2601f`).
+Per-function detail: [scout-ats](../../functions/scout-ats.md#edge-cases-and-failure-modes),
+[scout-web](../../functions/scout-web.md#edge-cases-and-failure-modes),
+[Robots gate](../../robots/robots-gate.md#edge-cases-and-failure-modes). The worker paths:
 
-## Rules and guardrails
+**Missing or malformed data**
+- Screener context fails to load: rows are born at `discovered`, never as passes (`supabase/functions/scout-ats/index.ts:769`; the worker shares `planScreenedApplications`, `worker/src/cli/scout.ts:468`).
+- Worker kill switch unreadable: the run is `failed`, not `skipped` (`worker/src/cli/scout.ts:167`).
+- Remote feed non-2xx or unparseable JSON: the feed fails by status, never "no jobs" (`worker/src/cli/scout-remote.ts:36`).
+- Remote ATS-twin lookup fails: nothing is dropped; keeping a duplicate beats losing a job (`worker/src/scout/remote-run.ts:14`).
 
-- **Honor robots for scouting.** Every board read goes through the robots gate
-  (`packages/master-robots/`, policy `'scouting'`). A 401 `robots.txt` is "no rules" for board
-  reads only; 403 and real `Disallow` refuse. The applier uses the strict policy.
-- **Never seed or re-enable a SmartRecruiters board.** Probe a new provider's `robots.txt`
-  before adding its boards. Workday robots rules are per site: check the exact site path.
-- **A board token is data to verify**, never a guess from the company name. Verify with a live
-  GET, a shape check AND an identity check. A bare 200 is not proof (the `tcs` case).
-- **A wrong or emptied board stores nothing.** Identity mismatch and soft-200 emptiness refuse
-  the whole board before any write.
-- **One fingerprint for every source.** Only `toJobInsert` builds a `jobs` row from an ATS
-  posting; remote feeds and pasted links use the same `jobFingerprint`.
-- **Absence is not death.** Marking a posting closed needs evidence (see liveness table).
-  Refusing is cheap; a wrong mark hides a live job.
-- **A pasted link skips filters, never approval.**
-- **Status changes go through `advance_application_status()`** and the transition graph.
-  Inserts are allowed only at `discovered`, `passed_filters` or `dropped_filter`.
-  Read the edges live: `select * from application_status_transitions where from_status = '<s>'`.
-- **Cadence is coupled.** If you change `scout.yml` cron, also change the Health threshold
-  `apps/web/src/data/agentFreshness.ts` (guarded by `apps/web/test/scoutScheduleFreshness.test.ts`)
-  and the scan panel text in `apps/web/src/features/pipeline/DiscoveryModal.tsx`.
+**Timeout**
+- Worker board pages and Workday detail reads time out per request (`worker/src/scout/board-pages.ts:135`, `:252`). The run stops starting boards after `SCOUT_BUDGET_MS` (`worker/src/scout/run-outcome.ts:38`).
+- Remote feed GET: 60 s timeout, then a failed feed (`worker/src/cli/scout-remote.ts:34`).
+
+**403 / 429 / 5xx from upstream**
+- robots.txt 429/5xx: the worker skips the board without a failure count (`worker/src/scout/board-pages.ts:218`), as scout-ats does (`supabase/functions/scout-ats/index.ts:1228`).
+- Board 403/429/5xx: a counted failure with `failureMark` (`supabase/functions/_shared/ats/registry.ts:243`).
+- Remote feeds: any non-2xx is a failed feed, no retry (`worker/src/cli/scout-remote.ts:36`).
+
+**Duplicate row or request**
+- One job per user and fingerprint, enforced by the DB (`supabase/migrations/20260909234700_core_tables.sql:272`). Worker batches are deduped first (`worker/src/scout/persist-jobs.ts:56`) and inserted with `ignoreDuplicates` (`:133`).
+- Overlapping cron runs are queued by workflow concurrency groups (`.github/workflows/scout.yml:55`, `.github/workflows/scout-remote.yml:49`). A cron scout and a dashboard Scan at the same time have no shared lock. Not handled beyond the conflict rules (checked `supabase/functions/scout-ats/index.ts:574`).
+- Same job on a feed and on its ATS board: the feed copy is queued `dropped_filter`, `duplicate_of_ats:<id>` (`worker/src/scout/remote-run.ts:12`).
+
+## How to check it live
+
+```sql
+select ats_provider, enabled, count(*) from company_watchlist group by 1, 2;
+-- What the scouts produced, by status and drop reason, for rows created in the last day.
+select a.status, a.drop_reason, count(*) from applications a
+where a.created_at > now() - interval '1 day' group by 1, 2 order by 3 desc;
+select agent, started_at, status, rows_in, rows_out from agent_runs
+where agent in ('scout_ats', 'scout_web', 'scout_aggregator') order by started_at desc limit 15;
+select * from application_status_transitions where from_status = 'passed_filters';
+```
+
+```bash
+gh run list --workflow=scout.yml --limit 5
+gh run list --workflow=scout-remote.yml --limit 3
+gh run list --workflow=scout-ats-daily.yml --limit 3
+```
 
 ## Known gaps and open questions
 
-- **Stale header comments (code says otherwise).** `supabase/functions/scout-ats/index.ts`
-  still says it polls SmartRecruiters and creates rows at `discovered`. `worker/src/cli/scout.ts`
-  also says `discovered`. Both now screen at insert, and SR is unregistered.
-- **`PROJECT_PLAN.md` "Scout-Aggregator" row** lists a SmartRecruiters adapter in
-  `_shared/scout/adapters/`. That file was deleted on 2026-11-06 (`2fe0264`).
-- **`scout.yml` header says ~16 minutes for a full pass**, measured on 246 boards. The
-  watchlist keeps growing, so some boards wait for the next run. Re-measure from `agent_runs`.
-- **Live watchlist vs catalog.** On 2026-11-01 a re-probe found 24 enabled Greenhouse rows that
-  return 404 and the `tcs` row. Whether they were disabled must be checked on the live table.
+- **Policy C is off in the edge scouts.** `setRobotsLastGoodStore` is called only in
+  `jd-refetch/index.ts:171` and `worker/src/cli/scout.ts:107`. A dashboard Scan (scout-ats) and
+  scout-web do not obey a kept robots.txt, though two comments say scout-ats does
+  (`_shared/http/transport.ts:43`, `_shared/robots/last-good-store.ts:133`).
+- **Remote feeds skip robots.** `worker/src/cli/scout-remote.ts:34` is a plain `fetch` with no
+  robots gate. The comment says RemoteOK's robots allows it; Jobicy and Arbeitnow are not covered
+  by any check.
+- **Stale header comment.** `scout-ats/index.ts:1` still says it polls SmartRecruiters and creates
+  rows at `discovered`.
 - **Lever has no identity field**, so the identity guard cannot protect Lever boards.
-- **The Workable adapter is unreachable code.** Decide: wire it or delete it. (Adzuna, Jooble
-  and `tiers.ts` were deleted on 2026-11-18.)
-- **Workday and SmartRecruiters jobs cannot be bot-applied.** Workday is discovery only; SR job
-  pages fail the applier's robots check, so they are hand-apply only.
-- **Unknown location passes the work-auth gate** (Teja ruled this on 2026-11-05: keep unclear
-  locations). Workday "N Locations" rows now read every site from the detail endpoint (`ab71b4f`).
-- **No scheduled normalizer.** `discovered` rows (screener fallback) wait for a manual
+- **Workable adapter is unreachable code.** Wire it or delete it.
+- **Workday and SmartRecruiters jobs cannot be bot-applied.** Workday is discovery only; SR pages
+  fail the applier's robots check.
+- **No scheduled normalizer.** `discovered` rows (web scout, screener fallback) wait for a manual
   `prescreen-drain.yml` run or the dashboard.
 
 ## Related docs
 
+- [Screening](screening.md), [Matching and scoring](matching-and-scoring.md)
+- [scout-ats](../../functions/scout-ats.md), [scout-web](../../functions/scout-web.md),
+  [job-link-intake](../../functions/job-link-intake.md), [normalizer](../../functions/normalizer.md),
+  [screener](../../functions/screener.md)
+- [Robots gate](../../robots/robots-gate.md)
 - [Pipeline end to end](../../architecture/pipeline-end-to-end.md)
 - [Schema and status graph](../../db/schema-and-status-graph.md)
-- [Edge functions](../../functions/README.md)
-- [Web app](../../features/web-app.md)
-- [CI and workflows](../../ops/ci-and-workflows.md)
-- [Robots gate design](../../robots/2026-09-17-robots-gate-design.md)
-- [Watchlist expansion 2026-10-23](../../harvest/2026-10-23-watchlist-expansion.md)
-- [Workday coverage 2026-11-01](../../harvest/2026-11-01-workday-coverage.md)
-- [Board token verification](../../watchlist/2026-09-17-board-token-verification.md)
-- [Jobs tombstone policy](../../db/2026-11-05-jobs-tombstone-policy.md)

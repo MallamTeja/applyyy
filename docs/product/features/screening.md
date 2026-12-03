@@ -1,48 +1,69 @@
 # Screening and filters
 
-_Written 2026-11-08 against 2a9ac31._
+_Rewritten 2026-12-03 against origin/main `515985a1`._
 
-The screener decides, for every job a scout finds, one thing: **is this posting worth a Gemini
+The screener answers one question for every job a scout finds: **is this posting worth a Gemini
 call?** It answers with plain code (no LLM). A "yes" puts the job in Ready to tailor
-(`passed_filters`). A "no" records it as `dropped_filter` with a `drop_reason` that names the rule.
+(`passed_filters`). A "no" records it as `dropped_filter` with a `drop_reason` that names the gate or rule.
 
-Related technical docs: [pipeline end to end](../../architecture/pipeline-end-to-end.md),
-[schema and status graph](../../db/schema-and-status-graph.md),
-[edge functions](../../functions/README.md), [web app](../../features/web-app.md),
-[CI and workflows](../../ops/ci-and-workflows.md). Neighbour feature docs:
-[job discovery](job-discovery.md) (before this step) and
-[matching and scoring](matching-and-scoring.md) (after it).
+Per-function docs: [screener](../../functions/screener.md), [normalizer](../../functions/normalizer.md),
+[scout-ats](../../functions/scout-ats.md), [scout-web](../../functions/scout-web.md),
+[matcher](../../functions/matcher.md) (pre-gate), [jd-refetch](../../functions/jd-refetch.md),
+[job-link-intake](../../functions/job-link-intake.md). Neighbour feature docs:
+[job discovery](job-discovery.md) (before this step) and [matching and scoring](matching-and-scoring.md) (after it).
+
+**Deploy state:** stages 0d (grad year), 0e (degree) and 0f (salary band) are on main (`515985a1`);
+deploy pending as of 2026-12-03. The live screener, scout-ats and matcher were last deployed
+2026-11-23 (language gate included). Their migration (`20261123220000`) is already applied live.
+Check: MCP `list_edge_functions` (`updated_at`), then compare with `git log -1 -- supabase/functions/_shared/screen/`.
 
 ---
 
 ## 1. What it is
 
-A chain of cheap, deterministic gates. Each gate can only **keep** or **drop** a job. The first
-gate that drops wins, and nothing after it runs.
+A chain of cheap, deterministic gates. Each gate can only **keep** or **drop** a job. The first gate
+that drops wins, and nothing after it runs. Order is cheapest test first: title string matches, then
+whole-description scans, then the `filter_rules` cascade.
 
-| Order | Gate | `drop_reason` it writes | Config lives in |
-|---|---|---|---|
-| 0 | Tech-role gate (title rules + your title/keyword lists) | `title_seniority`, `title_phd`, `title_non_software`, `tech_gate`, `campus_restricted`, `tech_gate_unclassified` | `search_preferences.titles`, `keywords`, `excluded_keywords` |
-| ~~0a~~ | ~~Missing description~~ (removed 2026-11-18: a blank JD now goes through the gates below) | none since 2026-11-18 (`missing_description` was the old code) | none |
-| 0b | Work-authorisation / location gate | `work_auth` | `search_preferences.work_authorized_countries`, `remote_location_policy` |
-| 1+ | The filter cascade (9 rule types, run in `sort_order`) | the rule's own name, e.g. `experience_ceiling` | `filter_rules` rows (one per rule, `enabled` + `config`) |
+| Order | Gate | `drop_reason` it writes | Config | Code |
+|---|---|---|---|---|
+| 0 | Tech-role gate: built-in title rules, then your exclusions, campus-only check, your titles/keywords | `title_seniority`, `title_phd`, `title_non_software`, `tech_gate`, `campus_restricted`, `tech_gate_unclassified` | `search_preferences.titles`, `keywords`, `excluded_keywords` | `supabase/functions/_shared/screen/tech-gate.ts:414` |
+| 0b | Work authorisation / location | `work_auth` | `search_preferences.work_authorized_countries`, `remote_location_policy` | `supabase/functions/_shared/screen/work-auth-gate.ts:556` |
+| 0c | Required spoken language | `language_required` | `search_preferences.spoken_languages` | `supabase/functions/_shared/screen/language-gate.ts:211` |
+| 0d | Graduation year | `grad_year_mismatch` | `search_preferences.graduation_year` | `supabase/functions/_shared/screen/grad-year-gate.ts:166` |
+| 0e | Advanced degree required | `degree_mismatch` | none (the user holds no advanced degree; see the file header) | `supabase/functions/_shared/screen/degree-gate.ts:80` |
+| 0f | Salary band | `salary_below_min`, `salary_above_max` | `search_preferences.min_salary`, `max_salary`, `salary_currency` | `supabase/functions/_shared/screen/salary-screen.ts:101` |
+| 1+ | The cascade: enabled `filter_rules` in `sort_order` | the rule's own name | `filter_rules` rows (`enabled`, `sort_order`, `config`) | `supabase/functions/_shared/filter/cascade.ts:405` |
 
-The nine cascade rule types are a closed enum (`FILTER_RULE_TYPES` in
-`packages/shared-types/src/enums.ts`): `experience_ceiling`, `title_blocklist`,
-`location_allowlist`, `employment_type`, `already_applied`, `company_blocklist`, `staleness`,
-`degree_mismatch`, `per_company_weekly_cap`.
+The stage order is fixed in `planScreenedApplications`, `supabase/functions/_shared/screen/screen-batch.ts:244`
+(stage 0 at `:268`, 0b `:307`, 0c `:330`, 0d `:345`, 0e `:360`, 0f `:372`, cascade `:384`).
 
-**Two of the nine are retired (since 2026-11-10, commit 8ba2b06):** `staleness` (job age) and
-`per_company_weekly_cap`. Teja, 2026-11-10 11:31 IST: job age, "dont ever skip even though they are
-1 mon 2 mont old"; the cap, "remove it". `cascade.ts` runs both as `retiredRule`, which never drops
-or warns; the screen context no longer counts applications per company; migration
-`20261110120000_retire_job_age_and_company_cap.sql` deleted their `filter_rules` rows, stopped
-seeding them and dropped `system_settings.max_applications_per_company_per_week` and
-`freshness_window_days`. The enum values stay only because Postgres cannot drop one. Liveness
-(`jobs.disappeared_at`, a posting gone from its board) is not age and still applies.
+### Every drop code, and where the closed set is defined
 
-Every job gets a row, passed or dropped. A drop is **recorded, never omitted**, so the dashboard can
-explain why a job in `jobs` never reached the queue.
+`applications.drop_reason` is free text in the DB (no CHECK constraint; noted in
+`supabase/migrations/20261123210000_search_preferences_spoken_languages.sql:19`). The closed set is
+enforced in code:
+
+- **Stage-0 codes:** `PreGateDropCode`, `supabase/functions/matcher/tech-pregate.ts:48`, the union of
+  - `TechGateDropCode` (`tech-gate.ts:73`): `tech_gate`, `tech_gate_unclassified`, `campus_restricted`,
+    `title_seniority`, `title_phd`, `title_non_software`
+  - `WorkAuthDropCode` (`work-auth-gate.ts:66`): `work_auth`
+  - `LanguageDropCode` (`language-gate.ts:27`): `language_required`
+  - `GradYearDropCode` (`grad-year-gate.ts:26`): `grad_year_mismatch`
+  - `DegreeDropCode` (`degree-gate.ts:27`): `degree_mismatch`
+  - `SalaryDropCode` (`salary-screen.ts:28`): `salary_below_min`, `salary_above_max`
+  - `ExperienceDropCode` (`required-experience.ts:28`): `experience_ceiling` (the matcher's twin of the cascade rule)
+- **Cascade codes:** `FilterRuleType`, the DB enum `filter_rule_type`
+  (`supabase/migrations/20260909234500_enums.sql:225`), keyed in `RULE_IMPLEMENTATIONS`
+  (`supabase/functions/_shared/filter/cascade.ts:385`), so a new enum value without an implementation
+  fails to compile: `experience_ceiling`, `title_blocklist`, `location_allowlist`, `employment_type`,
+  `already_applied`, `company_blocklist`, `degree_mismatch`, plus the retired `staleness` and
+  `per_company_weekly_cap` (never drop, never warn: `cascade.ts:361`).
+- **Not a drop:** the screener's `failed` verdict uses `failure_reason`, closed to `missing_job_record`
+  (`supabase/functions/_shared/screen/persist-verdict.ts:31`).
+
+`degree_mismatch` and `experience_ceiling` each exist twice on purpose: once as a stage-0 or matcher
+check and once as a cascade rule, under the same name so the dashboard groups them.
 
 ---
 
@@ -51,37 +72,32 @@ explain why a job in `jobs` never reached the queue.
 ### The problem
 
 - **Cost.** Gemini runs on a small pool of free keys. The matcher, the tailor and the auditor each
-  spend calls per job. The cascade's header (`supabase/functions/_shared/filter/cascade.ts`) puts it
-  plainly: cut 400 jobs to 40 before the matcher, and you save on three agents, not one. That is
-  why the screener has **no LLM** on purpose.
-- **Noise in Teja's review queues.** Before the gates were wired, every discovered posting became a
-  queued application. Teja kept seeing jobs he would never apply to (sales roles, senior roles,
-  US on-site roles).
-- **A wrong application costs real things.** An applied-to job that needs a US visa or 6 years of
-  experience wastes a tailor run, Teja's review time, and an application slot.
+  spend calls per job. The cascade header says it plainly: cut 400 jobs to 40 before the matcher and
+  you save on three agents, not one (`supabase/functions/_shared/filter/cascade.ts:3-8`). That is why
+  the screener has no LLM.
+- **Noise in Teja's queues.** Before the gates, every discovered posting became a queued application.
+- **A wrong application costs real things:** a tailor run, review time, and an application slot.
 
 ### The rulings that shaped it
 
+Each ruling followed a real leak Teja found in his own queue.
+
 | Date | Ruling (Teja) | Where it lives now |
 |---|---|---|
-| 2026-09-17 | "Agents should discover tech jobs only." Drop non-tech postings **before the matcher**, not at discovery (boards return the whole catalogue anyway). Do not change the cascade; put the gate outside it. | `_shared/screen/tech-gate.ts`, design in `docs/design/2026-09-17-tech-only-discovery.md` |
-| 2026-10-09 | Option (d): once you have configured titles or keywords, a title matching **none** of them is a drop (`tech_gate_unclassified`). Measured that day: 6636 of 6662 passed rows matched nothing, about 3155 of them sales/GTM/support. With no config at all, the gate still passes and warns. | `tech-gate.ts` header |
-| 2026-10-09 | A title term matches the job **title only**; only `keywords` may also match the description head. ("work with our developers" let 111 non-tech rows through.) | `tech-gate.ts` |
-| 2026-10-09 | The pre-gate sweep is **manual only**, never on a cron: a sweep that drops rows must run while someone watches the log. | `.github/workflows/pregate-sweep.yml` |
-| 2026-10-24 18:44 / 19:13 IST | Drop jobs that need US work authorisation. Allowed = India + remote + countries where an Indian can work without a visa. "Visa-free" means visa-free **work**: Nepal and Bhutan. | `_shared/screen/work-auth-gate.ts`, migration `20261024190000` |
-| 2026-11-01, confirmed 2026-11-04 | Drop a **hard** minimum above 1 year of experience. "Preferred" / "nice to have" years are wishes, not gates. Intern and junior roles are kept only while the hard minimum is under 3 years; at 3 or more they drop as `experience_ceiling` (Teja 2026-11-21 14:30, `ENTRY_LEVEL_HARD_FLOOR`, `3a86eada`). | `_shared/screen/required-experience.ts`, `filter_rules` `experience_ceiling` `config.max_years` |
-| 2026-11-04 18:26 IST | Reverses the 10-24 remote half: "i dont need country lokced remote except indain remote jobs", then "i want remote jobs with no country lock too". "Remote - US" now counts as US. Show this choice in Settings. | `remote_location_policy = 'unlocked_or_authorized'` (migration `20261104193000`), Settings "Remote jobs" select |
-| 2026-11-04 | "Re-scored rows get re-screened." Rows that come back to `passed_filters` by a human move must meet the gates again. | matcher pre-gate, `supabase/functions/matcher/tech-pregate.ts` |
-| 2026-11-05 14:44 IST | **Unknown location passes.** "2 Locations", "In-Office", blank: keep the job. | `work-auth-gate.ts` fail-open rule |
-| 2026-11-05 | Fix leaks in the gate, never with a score cutoff. | `docs/screener/2026-11-06-bulk-revive-needs-pregate-sweep.md` |
-| 2026-11-07 | Drop AVP/VP/Intermediate grades, PhD-only titles and non-software titles at the tech gate. | `tech-gate.ts` `titleRuleDrop` (`e780ede`) |
-| 2026-11-10 11:31 IST | Retire the job-age filter ("dont ever skip even though they are 1 mon 2 mont old") and the per-company weekly cap ("remove it"). Liveness (`disappeared_at`) still applies: gone is not old. | `cascade.ts` `retiredRule` (`8ba2b06`), migration `20261110120000` |
-| 2026-11-18 21:45 / 21:46 IST | Scouted rows that pass wait in Ready to tailor; only pasted links go straight to approval. "no jd jobs also need to be in ready to tailor": a blank JD is no longer dropped or held. | `screen-batch.ts` (stage 0a removed), `.github/workflows/postscreen-drain.yml` (no scout trigger) |
-
-Why so many rulings? Each one followed a real leak Teja found in his own queue. Examples: Axiad
-"AI-First Golang Developer" (JD: "6-8 years") reached manual apply on 2026-11-04 because the
-experience rule had no data to read. Cohere ("Middle East") reached the approved list on
-2026-11-05 because it passed before the work-auth gate knew that region.
+| 2026-09-17 | Discover tech jobs only; drop non-tech **before the matcher**; do not change the cascade, put the gate outside it. | `tech-gate.ts`, `screen-batch.ts:24` |
+| 2026-10-09 | With titles or keywords configured, a title matching none of them drops (`tech_gate_unclassified`); with no config it passes and warns. Title terms match the job **title only**; only `keywords` may match the description head. | `tech-gate.ts:44-51`, `:414` |
+| 2026-10-24 18:44 / 19:13 IST | "drop everything which need this us auth"; allowed = "indian + remote + india visa free countrys". Visa-free means visa-free **work**. | `work-auth-gate.ts:3-9`; list in `search_preferences.work_authorized_countries` (migration `20261024190000`) |
+| 2026-11-01, confirmed 2026-11-04 | Drop a **hard** minimum above the configured ceiling; "preferred" years are wishes. Intern/junior titles keep a hard minimum only under `ENTRY_LEVEL_HARD_FLOOR` (2026-11-21). | `required-experience.ts:12-15`, `:130`; `filter_rules` `experience_ceiling.config.max_years` (migration `20261104193000`) |
+| 2026-11-04 18:26 IST | "i dont need country lokced remote except indain remote jobs", then "i want remote jobs with no country lock too". | `remote_location_policy = 'unlocked_or_authorized'` (`work-auth-gate.ts:11-18`, `:47`) |
+| 2026-11-05 | **Unknown location passes** ("2 Locations", "In-Office", blank). | `work-auth-gate.ts:600-601`; memory `applyyy-work-auth-leaks-2026-11-04` |
+| 2026-11-06 23:33 IST | Drop AVP/VP/Intermediate grades, PhD-only titles, non-software titles at the tech gate, one code each. | `tech-gate.ts:73-84`, `titleRuleDrop` |
+| 2026-11-07 10:14 IST | "Pay band UK/US only" is a chip on the approval card, **never** a drop. | `work-auth-gate.ts:719-763` (`payBandRegionWarning`) |
+| 2026-11-10 11:31 IST | Age: "dont ever skip even though they are 1 mon 2 mont old". Per-company weekly cap: "remove it". | `cascade.ts:352-364`, `:393`, `:396`; migration `20261110120000` |
+| 2026-11-18 21:45 / 21:46 IST | Scouted passes wait in Ready to tailor; only Add-job-link rows go straight to approval. "no jd jobs also need to be in ready to tailor." | `screen-batch.ts:274-287`; `screener/queue.ts:3` |
+| 2026-11-23 20:00 IST | "rm the most recent java job because it needs germany ... make filter which removes it" (a German-only JD). A separate language gate, not a stretch of `work_auth`. | `language-gate.ts:3-8`; migration `20261123210000` |
+| 2026-11-23 ~21:45 IST | Spoken languages: Teja named his six languages (the list belongs in `search_preferences.spoken_languages`). "A JD that names no language = accept." Graduation-year rule OK. **"NO CGPA rule at all."** | `language-gate.ts:211` (gate), `:255-256` (no signal keeps); `grad-year-gate.ts:3-17` |
+| 2026-11-23 22:51 IST (S25) | "Master's/PhD required" drops as `degree_mismatch`; "preferred" keeps. | `degree-gate.ts:3-10` |
+| 2026-11-24 19:06 IST (S20) | Salary band, per **year**, INR; "A job with no salary stated PASSES ('i will apply')"; below the minimum or above the maximum drops. | `salary-screen.ts:3-7`; band values in `search_preferences.min_salary` / `max_salary` (set by migration `20261123220000`) |
 
 ---
 
@@ -89,326 +105,257 @@ experience rule had no data to read. Cohere ("Middle East") reached the approved
 
 ### 3.1 Where screening runs
 
-Screening happens in **one shared function**, `planScreenedApplications` in
-`supabase/functions/_shared/screen/screen-batch.ts`. Every caller uses it, so two copies cannot
-drift apart.
+One shared planner, `planScreenedApplications` (`supabase/functions/_shared/screen/screen-batch.ts:244`).
+Every caller uses it, so two copies cannot drift.
 
-| Caller | When | Starting status |
+| Caller | When | Row status |
 |---|---|---|
-| `worker/src/cli/scout.ts` (cron `.github/workflows/scout.yml`) | each scheduled scan | row is **born** at `passed_filters` or `dropped_filter` |
-| `supabase/functions/scout-ats/index.ts` | scan started from the web | born at its verdict |
-| `worker/src/scout/remote-run.ts` (`.github/workflows/scout-remote.yml`) | daily remote-feed scan | born at its verdict |
-| `supabase/functions/_shared/scout/workday-detail.ts` | Workday jobs that need a detail fetch | born at its verdict |
-| `supabase/functions/screener/index.ts` | rows already sitting at `deduped` (fallback / `scout-web` path) | `deduped` → `passed_filters` or `dropped_filter` |
+| `worker/src/cli/scout.ts` (cron `.github/workflows/scout.yml`) | scheduled scan | **born** at `passed_filters` or `dropped_filter` |
+| `supabase/functions/scout-ats/index.ts` | Scan started from the web | born at its verdict |
+| `worker/src/scout/remote-run.ts` | remote-feed scan | born at its verdict |
+| `supabase/functions/_shared/scout/workday-detail.ts` | Workday jobs needing a detail fetch | born at its verdict |
+| `supabase/functions/screener/index.ts` | rows at `deduped` (scout-web, unscreened fallback) | `deduped -> passed_filters | dropped_filter` |
 
-Why "born at its verdict" and not inserted at `discovered` then moved? The scout already has the
-verdict in hand. Inserting at `discovered` would force it to impersonate the normalizer to reach a
-legal edge. The insert guard `guard_status_insert` (migration `20260917130000`) only allows
-`discovered`, `passed_filters` and `dropped_filter` on insert. The type
-`ScreenedInsertStatus = "passed_filters" | "dropped_filter"` narrows this module further. That
-closed union is a safety control: it makes it impossible for screening code to create a row at
-`approved`.
+Why "born at its verdict": the scout already has the verdict, and inserting at `discovered` would
+make it impersonate the normalizer. The insert guard `guard_status_insert` (migration `20260917130000`)
+allows only `discovered`, `passed_filters` and `dropped_filter` on insert. The planner's own type,
+`PlannedInsertStatus = "passed_filters" | "dropped_filter"` (`screen-batch.ts:79`), is narrower still;
+`ScreenedInsertStatus` adds `discovered` only for the scouts' unscreened fallback when the screen
+context fails to load (`screen-batch.ts:70-74`). These closed unions are a safety control: screening
+code cannot create a row at `approved`.
 
-The backlog of `discovered` / `deduped` rows can be drained by hand with
-`.github/workflows/prescreen-drain.yml` (normalizer, then screener; manual only).
-
-A row that passes **waits** at `passed_filters` (Ready to tailor). Nothing scores it on its own since
-2026-11-18 (Teja, 21:45 IST). Teja sends it on with "Send through pipeline" on its card, the
-Discovery "Run pipeline" button, or a manual dispatch of `postscreen-drain.yml`.
+A row that passes **waits** at `passed_filters`. Nothing scores scouted rows on its own (Teja
+2026-11-18 21:45). Teja sends them on from the web (card or Discovery "Run pipeline") or by dispatching
+`postscreen-drain.yml`. Pasted links take their own road: see [job-link-intake](../../functions/job-link-intake.md).
 
 ### 3.2 The flow for one job
 
 ```mermaid
 flowchart TD
-  A[Job from a scout] --> T{Stage 0: tech gate}
+  A[Job from a scout] --> T{0 tech gate}
   T -- drop --> D[(dropped_filter + drop_reason)]
-  T -- keep --> W{Stage 0b: work-auth gate}
+  T -- keep --> W{0b work auth}
   W -- drop --> D
-  W -- keep --> C{Cascade: enabled filter_rules in sort_order}
-  C -- first rule that drops --> D
+  W -- keep --> L{0c language}
+  L -- drop --> D
+  L -- keep --> G{0d grad year}
+  G -- drop --> D
+  G -- keep --> E{0e degree}
+  E -- drop --> D
+  E -- keep --> S{0f salary band}
+  S -- drop --> D
+  S -- keep --> C{cascade: enabled filter_rules by sort_order}
+  C -- first drop --> D
   C -- all pass --> P[(passed_filters = Ready to tailor)]
-  P --> PG{Matcher pre-gate: tech, work-auth, experience again}
+  P -->|human sends it| PG{matcher pre-gate: same stages again}
   PG -- drop --> D
-  PG -- keep --> G[Gemini scoring]
+  PG -- keep --> GM[Gemini scoring]
 ```
 
-Order is **cheapest test first**: a title string match, then a scan of the
-whole description, then the rules that read numbers and dates. Each stage shrinks the input for the
-next.
+### 3.3 Fail open on missing data
 
-### 3.3 Stage 0: tech-role gate (`_shared/screen/tech-gate.ts`)
+Every gate drops **only on a positive signal**. Missing data never becomes a rejection (repo CLAUDE.md
+section 6). Concretely:
 
-Two layers.
+- No `search_preferences` row, or a column that is null, malformed or all typos: that gate opens and
+  warns in the run summary (`context.ts:257-281`, `work-auth-gate.ts:562`, `:578`, `language-gate.ts:215`, `:225`,
+  `grad-year-gate.ts:168`, `salary-screen.ts:103-107`).
+- A blank or thin JD (under 100 characters of role text, `jd-substance.ts:19`, `:67`) is screened on
+  title and location; matching nothing configured is **not** a drop for it (`screen-batch.ts:283-287`).
+  The web card shows a "No description" pill from the same function.
+- A misconfigured cascade rule warns and passes (`cascade.ts:121-126`).
 
-**Built-in title rules** (`titleRuleDrop`), always on:
+### 3.4 Stage 0: tech-role gate (`tech-gate.ts`)
 
-| Code | Drops | Example |
+Runs first because it is a string match on the title. Order inside it (`screenTechRole`, `:414`):
+
+1. Built-in title rules (`titleRuleDrop`): seniority grade in the title or an explicit grade line in the
+   JD (`title_seniority`), PhD-only title (`title_phd`, not when "preferred"), non-software titles
+   (`title_non_software`: technician, technical writer, physical design, manufacturing / supplier quality /
+   field service unless the title is clearly software, and generic engineering titles whose JD head names such a function).
+2. Your `excluded_keywords`, matched against the **title only** (`tech_gate`).
+3. Campus programmes restricted to a named institute (`campus_restricted`).
+4. A match on a discipline title or a keyword (title + first 300 chars of the JD as text) keeps the job.
+   Known software-role spellings and bare generic titles with no non-software signal also keep.
+5. Otherwise `tech_gate_unclassified` (or pass-and-warn when no titles or keywords are configured).
+
+### 3.5 Stage 0b: work authorisation (`work-auth-gate.ts`)
+
+Rule in one line (`work-auth-gate.ts:20-24`): drop if a list is set AND every location part names a
+place outside the list (remote parts too, under `unlocked_or_authorized`); OR the board names no place
+and the JD's "Location:" line names only outside places; OR no part is in the list and the JD states a
+US-specific legal requirement while the US is not on the list. Further positive signals added since:
+remote beside foreign-only offices (`:636`), Ashby remote HQ country (`:648`), a title naming only
+outside places when nothing else names a place (`:680`), a JD that locks remote work to outside
+countries (`:698`). Unknown places and a bare "Remote" keep (`:600-601`). `jobs.work_arrangement` is
+not read (`:31-33`).
+
+### 3.6 Stage 0c: spoken language (`language-gate.ts`)
+
+Drops when the JD **requires** fluency in a language not in `spoken_languages` (a non-softened
+sentence, quoted in the reason), or when the JD body is mostly written in such a language (Latin-script
+languages with known function words only). "German is a plus" keeps. A JD that names no language keeps.
+Location is never read (`:17-18`). A language the gate's table (`LANGUAGES`, `:57`) does not know is
+never judged; each language Teja named on 2026-11-23 has a table entry, so it resolves when listed in
+Settings. See open question 1 for the live column.
+
+### 3.7 Stage 0d: graduation year (`grad-year-gate.ts`)
+
+Drops only when the user's year is known AND at least one non-softened statement ties a graduation
+word ("graduate", "batch", "class of", "pass-out", ...) to adjacent years AND no such statement includes
+the user's year (`:8-10`). Month and season names, ranges and "or later" are read; an unread shape keeps.
+**No CGPA rule:** the grade is never read (`:17`). The year comes from `search_preferences.graduation_year`,
+seeded from the latest master's education (migration `20261123220000`).
+
+### 3.8 Stage 0e: advanced degree (`degree-gate.ts`)
+
+Drops a statement that names an advanced degree, offers no bachelor's-level or "equivalent experience"
+path, is not softened, and either says required/must/minimum or sits under a requirements heading
+(`:8-10`). "Preferred", "Bachelor's or Master's", and degree mentions outside a requirements section keep.
+
+### 3.9 Stage 0f: salary band (`salary-screen.ts`)
+
+The posting's figure comes from `jobs.salary_min/max/currency` when they state a positive number,
+otherwise from the first INR pay mention in the JD, normalised to per year (`salary-text.ts`). The
+comparison is `evaluateSalaryGate` (`supabase/functions/_shared/match/salary-gate.ts:131`): a posting
+whose ceiling is under the band's minimum drops `salary_below_min`; one whose floor is over the band's
+maximum drops `salary_above_max`; an overlapping range passes. Keeps: no salary stated, a rupee figure
+with no period (logged), another currency, no band or no band currency (`salary-screen.ts:17-18`, `:124-131`).
+
+### 3.10 The cascade (`cascade.ts`)
+
+Enabled `filter_rules` rows run in `sort_order` (`:414`); the first drop wins. Every threshold is a
+setting, never a constant.
+
+| Rule | Drops when | Notes |
 |---|---|---|
-| `title_seniority` | a grade word in the title: AVP, SVP, EVP, VP, Vice President, Intermediate | "AVP, Software Engineering" |
-| `title_phd` | "PhD" in the title, unless followed by preferred/plus/optional/desirable | "Research Scientist, PhD" |
-| `title_non_software` | technician / technical writer always; physical (chip) design; manufacturing, supplier quality or field service unless the title is clearly software; a generic title ("Graduate Engineering Trainee") is judged by the first 500 characters of the JD | "Supplier Quality Engineer" |
-| `campus_restricted` | "campus" plus a named institute (IIT, IIIT, NIT, BITS, IIM, IISc) in the title | "Campus Hiring - IIT 2026" |
+| `experience_ceiling` | required years > `config.max_years` | years from `jobs.min_experience_years` if set, else parsed from the JD (`screen-batch.ts:186`, `required-experience.ts:146`) |
+| `title_blocklist` | title contains a `config.blocked_titles` term (edge-aware word boundary) | `cascade.ts:228` |
+| `location_allowlist` | no `config.allowed_locations` entry in the location text; an explicitly empty list drops all | `cascade.ts:244` |
+| `employment_type` | type not in `config.allowed_types`; `unknown` never drops | `cascade.ts:265`, `:276` |
+| `already_applied` | same fingerprint, same ATS posting id (applied or awaiting approval), or an aggregator twin of an applied job | `cascade.ts:318` |
+| `company_blocklist` | `company_slug` in `company_blocklist` | `cascade.ts:344` |
+| `degree_mismatch` | `jobs.requires_advanced_degree = true` and `config.candidate_has_advanced_degree` is not true | `cascade.ts:367` |
+| `staleness`, `per_company_weekly_cap` | never (retired 2026-11-10) | `cascade.ts:361` |
 
-Senior, Staff, Lead, Principal and "II/III" are **not** built in. They are dropped only when they
-are in your `excluded_keywords` list (next table). Teja added `II`/`III`/`IV` there on 2026-11-04.
+### 3.11 The second look: matcher pre-gate, auditor re-gates, jd-refetch
 
-**Your lists** from `search_preferences` (edited on Settings, `SearchPreferencesPage.tsx`):
+A row can return to `passed_filters` by a human move, and a gate added later never saw old rows. So
+the same stage-0 functions run again with **today's** config:
 
-| Your list | Matched against | Effect |
+| Where | Runs on | On a drop |
 |---|---|---|
-| `excluded_keywords` | job **title** only | match = drop, code `tech_gate` |
-| `titles` | job **title** only | match = keep |
-| `keywords` | title **and** description head | match = keep |
+| Matcher pre-gate (`supabase/functions/matcher/tech-pregate.ts`) | every `passed_filters` row before any Gemini call; `?mode=pregate_only` sweeps without Gemini | `passed_filters -> dropped_filter` (agent `matcher`) |
+| Auditor re-gate (`supabase/functions/auditor/pregate.ts`) | `tailored` rows before a human sees them | see the auditor doc |
+| Auditor queue re-gate (`supabase/functions/auditor/regate-queue.ts`) | `awaiting_approval` rows | `awaiting_approval -> dropped_filter` (agent `auditor`), only for the codes `guard_auditor_queue_drop_reason()` allows (`supabase/migrations/20261123220000_search_preferences_graduation_year.sql`, the closed list in the function body). `experience_ceiling` stays out (reported only). |
+| [jd-refetch](../../functions/jd-refetch.md) | rows whose JD was re-fetched | re-runs the pre-gate on the new text |
 
-If nothing matched:
+Human-picked jobs (pasted links, `jobs.discovered_via` contains `manual`) skip the matcher pre-gate and
+the score floor; see [matching and scoring](matching-and-scoring.md).
 
-- you configured **no** titles and **no** keywords → keep, and warn (nothing to judge by);
-- you configured either list → drop as `tech_gate_unclassified`, **unless the description is
-  blank** (since 2026-11-18). With no JD there is nothing to classify, so the row passes. A clear
-  title drop (`tech_gate`, `title_seniority` and the rest) still drops a blank row.
+### 3.12 `dropped_filter` and revive
 
-A level-only title term (for example "Intern") counts only when the title also carries a technical
-word. "Intern, Company Secretary" is dropped and the reason names the level term.
-
-### 3.4 Stage 0a: missing description (removed 2026-11-18)
-
-**History.** From `8ab943d` a job whose `description_raw` was null, empty or whitespace dropped as
-`missing_description`. On 2026-11-04, 459 Workday rows had passed with no JD and 391 later failed.
-On 2026-11-12 (`cb774d83`) the drop became a hold at `discovered`, where no lane showed the rows.
-
-**Now (Teja, 2026-11-18 21:46 IST: "no jd jobs also need to be in ready to tailor").** A blank JD
-is neither dropped nor held. It goes through the title gate, the work-auth gate (title + location)
-and the cascade. If none rejects it, it is born at `passed_filters`. The Ready card shows a
-"No description" pill (`hasNoDescription` in `apps/web/src/features/discovery/discoveredList.ts`,
-read from `description_preview`).
-
-**Thin counts as blank (2026-11-21, `8a99dbe6`).** `isThinDescription` in
-`_shared/screen/jd-substance.ts` drops blank lines and a closed list of boilerplate lines
-(`BOILERPLATE_LINE_PATTERNS`, such as equal-opportunity text). If under `MIN_ROLE_TEXT_CHARS` of role
-text is left, the JD is treated as missing. The screener and the web pill both call this one function.
-
-### 3.5 Stage 0b: work-authorisation and location (`_shared/screen/work-auth-gate.ts`)
-
-Reads three texts only: title, `location_raw`, description. It does **not** read
-`jobs.work_arrangement` (measured 2026-10-24: 466 rows said `remote` while their location named a
-city, and the JDs said in-office).
-
-Ashby jobs also pass board location hints (`BoardLocationHints`, `1dd56317`, 2026-11-21). Each
-`secondaryLocations` entry is judged as one more location part. A bare "Remote" job with workplace type
-"Remote" and an `addressCountry` (the company HQ) is judged by that country. No other adapter's payload
-is read.
-
-The rule in one line (from the file header):
-
-> DROP if a country list is set AND (every location part names a place outside the list, and under
-> `any` none says remote; OR the board location names no place and the JD's "Location:" line names
-> only places outside the list; OR no part is on the list AND the JD states a US-specific legal
-> requirement while the US is not on the list).
-
-Examples, with the list = India, Nepal, Bhutan and policy `unlocked_or_authorized`:
-
-| `location_raw` | Verdict | Why |
-|---|---|---|
-| "Bengaluru, India" | keep | on the list |
-| "Remote" | keep | remote with no country lock |
-| "Remote - India" | keep | remote locked to a listed country |
-| "Remote - US" | drop `work_auth` | remote locked outside the list (11-04 ruling) |
-| "New York, NY" (on-site) | drop `work_auth` | only places outside the list |
-| "2 Locations" or blank | keep | unknown location passes (11-05 ruling) |
-| blank, JD says "Location: London" | drop `work_auth` | the JD's own location line names only outside places |
-
-US-only legal text ("authorized to work in the US", the export-control "U.S. person") counts.
-Country-neutral wording like "unable to sponsor" is **not** used: on live rows it meant the UK,
-Poland or an export licence.
-
-**Remote policy** (`search_preferences.remote_location_policy`, a closed text union with a CHECK):
-
-- `unlocked_or_authorized` (default since 2026-11-04): remote is kept when it names no place or a
-  listed place.
-- `any`: the 2026-10-24 behaviour. Any remote part is kept wherever it is locked.
-
-**Fail-open on missing data.** An unset list, an unknown place, a missing location, or a remote part
-naming no place all **keep** the job. Only a positive signal drops. An unset list also produces a
-warning so you can see the gate is open.
-
-**Pay-band chip (not a drop).** `payBandRegionWarning` in the same file shows a "Pay band UK/US
-only" chip on a remote job whose JD ties a salary to a UK/US place. It is used by
-`apps/web/src/features/approval/ApprovalQueuePage.tsx`. The job is kept either way.
-
-### 3.6 The cascade (`_shared/filter/cascade.ts`)
-
-`screenJob(job, rules, context)` runs every **enabled** `filter_rules` row in `sort_order` and stops
-at the first drop. Thresholds come only from the rule's `config`. Nothing is hard-coded, so
-re-ordering or retuning is a Settings change, not a deploy.
-
-A rule with no config **warns and passes**. It never drops on a missing setting. The warnings are
-saved into the run row (`_shared/screen/run-summary.ts`), and the Filters page
-(`apps/web/src/features/settings/FiltersPage.tsx`) says when an enabled rule cannot drop anything.
-
-| Rule | Reads | Drops when |
-|---|---|---|
-| `experience_ceiling` | `config.max_years`; the JD's required years | a hard minimum > `max_years` |
-| `title_blocklist` | `config.blocked_titles` | title matches |
-| `location_allowlist` | `config.allowed_locations`; `locations`, else `location_raw` | no match |
-| `employment_type` | `config.allowed_types` | type not allowed |
-| `already_applied` | fingerprints in your history | fingerprint seen before |
-| `company_blocklist` | `company_blocklist` table | company blocked |
-| `staleness` | nothing (retired 2026-11-10) | never: job age never drops a job |
-| `degree_mismatch` | `jobs.requires_advanced_degree` | requires Master's/PhD |
-| `per_company_weekly_cap` | nothing (retired 2026-11-10) | never: there is no per-company cap |
-
-**Experience ceiling, in detail.** Nothing writes `jobs.min_experience_years`, so
-`toScreenableJob` (`screen-batch.ts`) fills it from the JD with `requiredExperienceYears(title,
-description)` (`_shared/screen/required-experience.ts`). A stored value still wins. The parser:
-
-- counts only a **hard** minimum ("3+ years required", "minimum 2 years", "(3-5)" in a title,
-  "4 to 8yrs");
-- ignores "preferred", "nice to have", "a bonus";
-- keeps intern and junior titles only while the hard minimum is under 3 years
-  (`ENTRY_LEVEL_HARD_FLOOR`); at 3 or more it drops them as `experience_ceiling`;
-- ignores implausible numbers (company boilerplate like "30 years of investing experience");
-- returns nothing when unsure, and nothing never drops.
-
-To see the live rule config (read-only):
-
-```bash
-env -u SUPABASE_ACCESS_TOKEN supabase db query --linked "select rule_type, enabled, sort_order, config::text from filter_rules order by sort_order"
-```
-
-### 3.7 The second look: matcher pre-gate and auditor re-gate
-
-Screening at insert is not enough. A row can come back to `passed_filters` later by a human move
-(a master-change re-run, a back-fill, an undo). That move skips the screener. A gate added after the
-insert also never saw the old rows.
-
-So the same three gates run again, with **today's** config:
-
-| Where | File | Runs on | On a drop |
-|---|---|---|---|
-| Matcher pre-gate | `supabase/functions/matcher/tech-pregate.ts` (`firstPreGateDrop`) | every `passed_filters` row, before any Gemini call | `passed_filters → dropped_filter` (agent `matcher`), same `drop_reason` codes; event key `pre_gate_dropped` |
-| Auditor re-gate | `supabase/functions/auditor/pregate.ts` | every `tailored` row, before a human sees it | `tailored → failed`; the code is in the event detail |
-| Auditor queue re-gate | `supabase/functions/auditor/regate-queue.ts` (`auditor?mode=regate_queue`, daily from `postscreen-drain.yml`) | every `awaiting_approval` row | `awaiting_approval → dropped_filter` (agent `auditor`), only for `work_auth` (migration `20261111220000`) or `already_applied` (migration `20261121110000`). A trigger refuses any other `drop_reason`. When two queued rows copy one posting, the oldest queued copy wins; the newer one drops as `already_applied` (`8a99dbe6`). |
-
-Order is the screener's: tech, then work-auth, then experience. Both read config through
-`supabase/functions/_shared/pregate-config-loader.ts`, so they cannot read it differently. Both
-call the screener's own functions, so they cannot drift.
-
-**Human-picked jobs skip these gates.** A job Teja pasted by link has `discovered_via = 'manual'`;
-`isHumanPicked` (`_shared/match/score-threshold.ts`) lets it skip the pre-gate and the score floor.
-
-### 3.8 The pre-gate sweep (`.github/workflows/pregate-sweep.yml`)
-
-A manual workflow that calls `matcher?mode=pregate_only` page by page over the whole
-`passed_filters` backlog. It makes **zero** Gemini calls. It drops what today's gates reject and
-leaves the rest in place.
-
-```bash
-gh workflow run pregate-sweep.yml --ref main -f dry_count_only=true   # read the plan first
-gh workflow run pregate-sweep.yml --ref main                          # real sweep (orchestrator, with Teja's yes)
-```
-
-Rule (`docs/screener/2026-11-06-bulk-revive-needs-pregate-sweep.md`): **any bulk move into
-`passed_filters` is followed by this sweep in the same session.** It aborts closed on any response
-it cannot read, because drops are one-way for an automated run. Each page logs
-`dropped=… by_code=… survivors=… gemini_calls=0`.
-
-### 3.9 `dropped_filter` and revive
-
-`dropped_filter` is a resting state, not a delete. The row and its `drop_reason` stay. The legal
-edges (read them live, never assume):
+`dropped_filter` is a resting state, not a delete. Read the edges live, never assume them:
 
 ```sql
 select * from application_status_transitions where from_status = 'dropped_filter' or to_status = 'dropped_filter';
 ```
 
-Re-checked 2026-11-21 against `supabase/migrations`: the edges into `dropped_filter` are `deduped`
-(screener, human), `passed_filters` (matcher, human), `scored` (human), `awaiting_approval` (human; and
-the auditor, for `work_auth` or `already_applied` only) and `blocked_needs_human` (human). The only way out is `dropped_filter → passed_filters`,
-**human only** (migration `20261031200000`).
-
-Ways a dropped job comes back:
-
-| Path | What happens |
-|---|---|
-| Paste the job's link (Discovery, `AddJobLinkPanel.tsx` → `supabase/functions/job-link-intake/`) | If the job exists at `dropped_filter`, the function answers 409 `needs_confirm` with `reason: "revive_dropped"` and the old `drop_reason`. Only after you confirm does it move the row to `passed_filters`, and the overridden verdict goes on the event record (`ea85dc9`). A pasted job outside your countries also asks first (`reason: "work_auth"`, `e63f979`). |
-| Undo on Discovery (`DiscoveredJobsPage.tsx`, `rejectJob.ts`) | Undoes **your own** one-click Reject (`passed_filters → dropped_filter` as human). It does not list screener drops. |
-| SQL by the orchestrator | `advance_application_status(id, 'passed_filters', 'human', ...)`, then the pre-gate sweep. |
-
-A pasted job (`discovered_via = 'manual'`) skips every automatic filter except the two questions
-above (`f5b3914`).
+The only way out is `dropped_filter -> passed_filters`, human only. Ways back: paste the job's link
+(job-link-intake asks first, then records the overridden verdict), the Discovery Undo for your own
+Reject, or SQL by the orchestrator followed by the pre-gate sweep
+(`docs/screener/2026-11-06-bulk-revive-needs-pregate-sweep.md`).
 
 ---
 
 ## 4. Rules and guardrails
 
-- **Every status change goes through `advance_application_status()`.** A bare
-  `.update({ status })` is refused by the transition guard. The screener uses
-  `_shared/screen/persist-verdict.ts`.
-- **Fail open on missing data, drop only on a positive signal.** Unknown location, unknown years,
-  unset config: keep the job. A missing answer must never become a rejection (CLAUDE.md §6).
-- **A blank description is not a drop** (since 2026-11-18). It waits in Ready to tailor with a
-  "No description" pill, and Teja decides.
-- **`drop_reason` names the stage or rule, never prose.** Prose goes to the run summary
-  (`DroppedJob.reason`). This lets the dashboard group drops by cause.
-- **Gates live outside the cascade enum.** The tech and work-auth gates read
-  `search_preferences` columns, so no new `filter_rule_type` enum value, migration or `cascade.ts`
-  change was needed (Teja asked the cascade stay unchanged).
-- **One function per gate, called from every stage.** Screener, matcher pre-gate, auditor re-gate
-  and job-link intake call the same `screenTechRole` / `screenWorkAuth` / experience functions.
-- **Closed unions, not booleans:** `ScreenedInsertStatus`, `RemoteLocationPolicy`,
-  `WorkAuthDropCode`, `ExperienceDropCode`. Required parameters, so no caller can skip a gate by
-  leaving an argument out.
-- **Sweeps and drains are manual** (`pregate-sweep.yml`, `prescreen-drain.yml`:
-  `workflow_dispatch` only). `postscreen-drain.yml` also has a daily cron, but since 2026-11-18 it
-  only re-gates the approval queue; the full drain is manual dispatch only. Live writes are run by
-  the orchestrator on Teja's yes.
-- **Bulk revive → pre-gate sweep**, same session.
-- **Fix a leak in the gate**, never with a score cutoff. The matcher's score floor (30) is a
-  separate control (see [matching and scoring](matching-and-scoring.md)).
+- **Every status change goes through `advance_application_status()`.** The screener writes the
+  `drop_reason` first, then the status, through `_shared/screen/persist-verdict.ts:50`.
+- **Fail open on missing data; drop only on a positive signal** (section 3.3).
+- **`drop_reason` names the stage or rule, never prose.** The prose goes to the run summary
+  (`DroppedJob.reason`, `screen-batch.ts:123`).
+- **Stage-0 gates live outside the cascade enum** and read `search_preferences`, so no new
+  `filter_rule_type` value or migration was needed for them.
+- **One function per gate, called from every stage** (scouts, screener, matcher pre-gate, auditor
+  re-gates, jd-refetch).
+- **Required parameters, closed unions:** `ScreenPreferences` makes every caller state all gate inputs
+  (`screen-batch.ts:136-151`); `RemoteLocationPolicy` is a closed union, never a boolean.
+- **Never skip a job for its age; no per-company cap** (Teja 2026-11-10). Liveness (`disappeared_at`)
+  is a separate question: gone is not old.
+- **No CGPA rule** (Teja 2026-11-23).
+- **Sweeps and drains are manual** (`pregate-sweep.yml`, `prescreen-drain.yml`: `workflow_dispatch` only).
+  `postscreen-drain.yml` has a daily cron, but since 2026-11-18 the schedule only re-gates the approval
+  queue. Live writes are run by the orchestrator on Teja's yes. Any bulk move into `passed_filters`
+  is followed by the pre-gate sweep in the same session.
+- **Fix a leak in the gate,** never with a score cutoff. The matcher's floor (30, Teja 2026-11-07) is a
+  separate control.
 
----
+## 5. How to check it live
 
-## 5. Known gaps and open questions
+```sql
+-- Drops by cause.
+select drop_reason, count(*) from applications where status = 'dropped_filter' group by 1 order by 2 desc;
+-- Cascade config (an empty config means the rule warns and passes).
+select rule_type, enabled, sort_order, config from filter_rules order by sort_order;
+-- Gate inputs (read, do not paste values into docs).
+select titles is not null as titles_set, work_authorized_countries is not null as countries_set,
+       remote_location_policy, spoken_languages is not null as languages_set,
+       graduation_year is not null as grad_year_set, salary_currency from search_preferences;
+-- Recent screening warnings.
+select started_at, agent, error_detail from agent_runs
+where agent in ('screener','scout_ats','matcher') and error_detail is not null order by started_at desc limit 10;
+```
 
-Measured 2026-11-08 by the read-only query in §3.6. Re-run it; do not trust these lines later.
+Tests: `node --test "supabase/functions/_shared/screen/*.test.ts"` and
+`node --test "supabase/functions/_shared/filter/*.test.ts"` from the repo root.
 
-1. **Most cascade rules are enabled but have no config.** Live, `title_blocklist`,
-   `location_allowlist`, `employment_type` and `degree_mismatch` have `config = {}`. They warn and
-   pass every job. In practice the cascade drops only through `experience_ceiling`
-   (`max_years = 1`), `already_applied` and `company_blocklist`. The real filtering is done by the
-   stage-0 gates. (`staleness` and `per_company_weekly_cap` were retired on 2026-11-10 and their
-   rows deleted; see §1. They can no longer drop or warn, whatever their config.)
-2. **`degree_mismatch` has no producer.** Nothing writes `jobs.requires_advanced_degree`, so it
-   always skips. PhD-only titles are caught by `title_phd` instead.
-3. **The salary gate is written but not wired.** `evaluateSalaryGate` in
-   `supabase/functions/_shared/match/salary-gate.ts` has no non-test caller. There is no salary drop
-   today. Only the pay-band chip exists, and it never drops.
-4. **No page lists screener drops.** The Discovery "Filtered Out" tab is a local preview only
-   (`apps/web/src/features/discovery/discoveredList.ts`). To bring back a screener drop you paste
-   its link again, or the orchestrator runs SQL.
-5. **Rows at `scored` or later are not swept.** The pre-gate sweep reads `passed_filters` only.
-   Those rows meet the auditor re-gate, but only after a tailor run was spent.
-6. **Work-auth map holes.** The gate keeps a place it does not know. Places missing from its
-   country table pass. A Workday "N Locations" string cannot be judged from the location alone
-   (`ab71b4f` now reads every site from the detail response).
-7. **Pay-band chip misses amount-first text** like "$125k (US)" (pending list P2 #8).
-8. **Stale comments.** `supabase/functions/screener/index.ts` says it runs "stage 0 (tech gate) and
-   the cascade"; it also runs the work-auth stage through
-   `planScreenedApplications`. `matcher/tech-pregate.ts` keeps its old name though it runs three
-   gates.
+## 6. Edge cases and failure modes
 
----
+Per-function tables: [screener](../../functions/screener.md#edge-cases-and-failure-modes),
+[normalizer](../../functions/normalizer.md#edge-cases-and-failure-modes),
+[matcher](../../functions/matcher.md#edge-cases-and-failure-modes). Gate-level cases:
 
-## 6. Related docs
+| Case | What happens | Where |
+|---|---|---|
+| Screen context fails to load in a scout | scouts insert unscreened at `discovered`; the normalizer and screener pick them up later | `screen-batch.ts:70-74` |
+| Screen context fails to load in the screener | whole run `failed`, no row judged | `supabase/functions/screener/index.ts:147` |
+| Preference list holds only typos | gate opens and warns, never "authorised nowhere" / "speaks nothing" | `work-auth-gate.ts:578`, `language-gate.ts:225` |
+| A null element inside `spoken_languages` | treated as no answer, no throw | `language-gate.ts:201-202` |
+| Salary in a unit the reader cannot place | kept and logged (`console.warn`) | `salary-screen.ts:126-130` |
+| Salary column `""` or `0` | not "stated"; falls back to JD text | `salary-screen.ts:82-91` |
+| Experience number from boilerplate ("30 years of investing") | ignored at 20 or more years | `required-experience.ts:96`, `:155` |
+| Cascade rule with no config | warns and passes | `cascade.ts:182`, `:232`, `:251`, `:269` |
+| `already_applied` key with a blank id or the aggregator lane | no key, never a degenerate match | `cascade.ts:306-314`, `:289-296` |
+| Same posting retitled on its ATS | dropped `already_applied` by ATS id when the first copy was applied or is awaiting approval | `cascade.ts:326` |
+| Two scouted copies of one posting | the DB `UNIQUE(user_id, job_id)` and the cross-source twin check; `already_applied` is only the cheap pre-check | `cascade.ts:319-321`, `:330-336` |
+| Screener path missing salary/ATS columns | salary from JD text only, no ATS-id or twin match on that path. Not handled. | `supabase/functions/screener/queue.ts:16` |
+| Upstream 403/429/5xx, timeouts | not applicable to the gates (pure functions, no I/O); fetch failures belong to the scouts and jd-refetch | `screen-batch.ts:16-18` |
 
-- Technical: [pipeline end to end](../../architecture/pipeline-end-to-end.md),
-  [schema and status graph](../../db/schema-and-status-graph.md),
-  [edge functions](../../functions/README.md), [web app](../../features/web-app.md),
-  [CI and workflows](../../ops/ci-and-workflows.md)
-- Design history: `docs/design/2026-09-17-tech-only-discovery.md`,
-  `docs/screener/2026-09-17-screener-wiring.md`
+## 7. Known gaps and open questions
+
+Re-measure each one before acting on it.
+
+1. **The live `spoken_languages` list does not match the 2026-11-23 ruling.** Migration
+   `20261123210000` seeded one language (`:30-37`) and said the rest are "a personal fact he adds in
+   Settings". As read on 2026-12-03 the column still holds only that seed, not the six Teja named. Until it
+   is updated, a JD that requires one of the other five drops as `language_required`. Live write = orchestrator.
+2. **The cascade `degree_mismatch` rule has no producer for `jobs.requires_advanced_degree`** (on `515985a1` only readers: `cascade.ts:375`, `screen-batch.ts:190`, `screener/queue.ts:16`), so it always warns and skips.
+   Stage 0e now covers the case from the JD text. Check: `git grep -n requires_advanced_degree -- supabase worker`.
+3. **The screener's queue select omits salary, ATS-id and Ashby columns** (`screener/queue.ts:16`), so the
+   `deduped` path judges less than the scouts' insert path. Low traffic, but the two paths differ.
+4. **Many cascade rules may be enabled with `config = {}`** and so only warn. Run the `filter_rules`
+   query in section 5.
+5. **No page lists screener drops.** Bring one back by pasting its link, or by orchestrator SQL plus the sweep.
+6. **Stale comment:** `prescreen-drain.yml` cites `normalizer/index.ts:30, screener/index.ts:37` for the
+   max batch sizes; on `515985a1` they are `normalizer/index.ts:31` and `screener/index.ts:39`.
+
+## 8. Related docs
+
+- Functions: [screener](../../functions/screener.md), [normalizer](../../functions/normalizer.md),
+  [matcher](../../functions/matcher.md), [scout-ats](../../functions/scout-ats.md),
+  [scout-web](../../functions/scout-web.md), [jd-refetch](../../functions/jd-refetch.md),
+  [job-link-intake](../../functions/job-link-intake.md), [robots gate](../../robots/robots-gate.md)
+- Design history: `docs/design/2026-09-17-tech-only-discovery.md`; the screener-wiring record (removed 2026-12-03) is `git show 515985a1:docs/screener/2026-09-17-screener-wiring.md`
 - Runbook: `docs/screener/2026-11-06-bulk-revive-needs-pregate-sweep.md`
-- Retro SQL (historical, git history only): `git log --oneline -- docs/screener/2026-10-25-work-auth-retro.sql
-  docs/screener/2026-11-06-scored-leak-retro.sql`
-- Product neighbours: [job discovery](job-discovery.md),
-  [matching and scoring](matching-and-scoring.md), [resume tailoring](resume-tailoring.md)
+- Product neighbours: [job discovery](job-discovery.md), [matching and scoring](matching-and-scoring.md)

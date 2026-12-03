@@ -139,10 +139,10 @@ begin
   -- Resolve the account by email, aborting rather than seeding nobody.
   select id into v_user_id
   from auth.users
-  where lower(email) = lower('tejamallam00@gmail.com');
+  where lower(email) = lower('<portal-gmail>');
 
   if v_user_id is null then
-    raise exception 'ABORTED - no auth.users row for tejamallam00@gmail.com';
+    raise exception 'ABORTED - no auth.users row for <portal-gmail>';
   end if;
 
   -- One row per revived board; slug derived exactly as the three prior seeds did.
@@ -177,7 +177,7 @@ $$;
 select ats_provider, count(*) as boards
 from public.company_watchlist w
 join auth.users u on u.id = w.user_id
-where lower(u.email) = lower('tejamallam00@gmail.com')
+where lower(u.email) = lower('<portal-gmail>')
 group by 1 order by 1;
 ```
 

@@ -52,7 +52,7 @@ As of 2026-11-08 every `smartrecruiters` row is `enabled = false`, and some dead
 
 | Brief | Plan parcel | Shipped? | Where in code |
 |---|---|---|---|
-| [brief-3-job-scoring-and-salary-gate.md](briefs/brief-3-job-scoring-and-salary-gate.md) | P3 | Rubric yes (b15d8e7); salary gate written, not wired (5751184) | `supabase/functions/_shared/match/` |
+| `brief-3-job-scoring-and-salary-gate.md` (removed 2026-12-03: done; `git show 515985a1:docs/harvest/briefs/brief-3-job-scoring-and-salary-gate.md`) | P3 | Rubric yes (b15d8e7); salary gate wired in 515985a1, see [../product/features/screening.md](../product/features/screening.md) | `supabase/functions/_shared/match/` |
 | [brief-4-robots-gate.md](briefs/brief-4-robots-gate.md) | P2 | Yes (4ca08ef); apply-time gate a3b4115 | `packages/master-robots/` |
 | [brief-5-resume-node-selection.md](briefs/brief-5-resume-node-selection.md) | P7 | In part: keyword relevance only; the four auditor rules were not built | `supabase/functions/_shared/tailor/jd-keywords.ts`, `tailorer.ts`, `page-trim.ts` |
 

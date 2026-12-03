@@ -1,235 +1,171 @@
 # Approval queue
 
-_Written 2026-11-08 against 2a9ac31._
+_Written 2026-12-03 against `origin/main` `515985a1`. Every `path:LINE` below was read at that commit. Code
+lives in `apps/web/src/features/approval/` unless a path says otherwise._
 
 ## What it is
 
-The Approval queue is the page in the web app (`apps/web/src/features/approval/`) where Teja reads each
-tailored resume and decides: **Approve** or **Reject**. It is the only door to submission. Nothing in
-the whole system can move an application to `approved` except a human click on this page.
+The Approval queue (`/approvals`, the app's default route) is where Teja reads each tailored resume and decides:
+**Approve** or **Reject**. It is the only door to submission. Nothing in the system moves an application to
+`approved` except a human click here. After approval the worker submits by itself (repo `CLAUDE.md` §1).
 
 On one card Teja sees:
-
-- the job: title, company, location, a facts line (status, work type, salary, link to the original
-  posting, a "Pay band UK/US only" warning when it applies);
-- two scores: **Fit** (the matcher's score) and **ATS score** (JD keyword coverage);
-- the resume preview, rendered exactly as the worker will print it;
-- the audit summary: any claim the auditor could not trace to the master profile;
-- an **AI resume chat** docked on the right, one thread per row, which is the only way to edit;
-- **Approve** and **Reject** buttons at the bottom of the card.
+- the job and its facts;
+- the Fit and ATS scores;
+- the resume preview, rendered with the worker's own renderer;
+- the **claim notice** for any phrase the auditor could not trace to the master profile;
+- an **AI resume chat** docked beside the card, which is the only way to edit;
+- Approve and Reject.
 
 ## Why it exists
 
-### The problem
+A Gemini-tailored resume can contain a claim that is not true. Once a row is approved, the bot sends it to a real
+employer. This page is the last place a human can catch it.
 
-applyyy tailors a resume per job with an LLM (Gemini). An LLM can write a claim that is not true
-("production API" when the master says "college event portal"). After approval the worker submits by
-itself (since `c557533`, 2026-10-09). So a wrong word that passes this page goes to a real employer.
-The page is the last place a human can catch it.
+- **Only a human approves.** The graph lists only `human` on `awaiting_approval -> approved` ("CONSTRAINT 15. A
+  human, and only a human, opens this door.", `supabase/migrations/20260909234900_status_transition_guard.sql:131`).
+  Machine agents are told apart by the `x-applyy-agent-key` header (repo `CLAUDE.md` §7).
+- **Two buckets.** Bucket A means every line traces to the master; it can be approved as a batch. Bucket B means a
+  claim, an edit or a dropped JD keyword; each row is reviewed alone. `deriveBucket` decides (`diffModel.ts:430`).
 
-### Rulings that shape the page
+## Rulings that shape the page
 
-| Date | Ruling (Teja) | Effect on the page |
+| Date | Ruling (Teja, quoted where the code quotes it) | Code |
 |---|---|---|
-| Project plan, §2 | "Two buckets, batch-approve the clean ones" | Bucket A (clean) and Bucket B (needs review). See below. |
-| Project plan, constraint 15 | "DON'T automate final submission by default without human approval." | `awaiting_approval -> approved` allows the `human` agent only. |
-| 2026-10-24 | "latest need to be on top" | Newest arrival in review first (`queueOrder.ts`). |
-| 2026-11-01 | "my ai need to perform the actions" | The AI chat applies safe ops by itself (see auto-apply rules). |
-| 2026-11-02 | Fold a review away | "Hide review" folds a Bucket B card; it never approves it. |
-| 2026-11-04 | Sort, filter, search | Sort by newest, oldest, ATS score, salary; filter onsite/hybrid/remote; search (`queueView.ts`). |
-| 2026-11-05 | "Check on Approve, hold for a 2nd click" | An edited row is re-audited on Approve (`approveCheck.ts`). |
-| 2026-11-07 10:08-10:25 IST | "the UX of the approval queue is very very bad" | Redesign `7211fd7`: the AI chat is the **only** edit path; hand-edit controls removed. |
-| 2026-11-07 22:43 IST | One-page resume: "This is rule." | Every save is fitted to one page. |
-| 2026-11-07 23:18 IST | "handled live while adding new skills and all, but not by AI" | The fit is deterministic code, run on every edit (`pageFitEdit.ts`, `7a78d05`). |
-| 2026-11-07 23:55 IST, changed 2026-11-09 20:41 IST | Trim order | Bullets only: project bullets over the cap, then the weakest bullets, then project bullets down to the floor. Skills, certifications (at least 5) and achievements are never removed. |
-
-### Why a human approves every row
-
-- The edge `awaiting_approval -> approved` lists only `human` in
-  `supabase/migrations/20260909234900_status_transition_guard.sql` ("CONSTRAINT 15. A human, and only a
-  human, opens this door."). No agent value opens it.
-- Machine agents are told apart from the browser by the `x-applyy-agent-key` header (see repo
-  `CLAUDE.md` §7). A call without the key is treated as human; a call with it is a machine and cannot
-  take this edge.
-- Teja ruled the bot only submits what he picked. A tailored resume is a set of claims about him. He is
-  the only one who can say "I can defend this".
-
-### Why two buckets (not one list)
-
-From the header of `ApprovalQueuePage.tsx`: the split is not about speed. One flat list gives risky
-rows the same three seconds as safe ones. So:
-
-- **Bucket A**: every line traces to the master. Shown as a count with one button,
-  "Approve all N and queue for submission".
-- **Bucket B**: any untraced claim, any operator edit, or any dropped JD keyword
-  (`deriveBucket` in `diffModel.ts`). Shown open, one by one, each with its own Approve. Never batched.
-- Bucket B is placed **first** on the page, so Teja never scrolls past thirty green rows to reach the
-  risky one.
+| Project plan, constraint 15 | Only a human approves. | `20260909234900_status_transition_guard.sql:131` |
+| 2026-11-04 | The toolbar: sort, filter, search ("Teja asked 2026-11-04"). | `ApprovalQueuePage.tsx:2179`; `queueView.ts:20-36` |
+| 2026-11-05 | "Check on Approve, hold for a 2nd click." | `approveCheck.ts:1-2`; `ApprovalQueuePage.tsx:1324` |
+| 2026-11-06 | The docked AI chat. | `ApprovalQueuePage.tsx:704` |
+| 2026-11-07 | Bulk-move warning (process rule, see below). | not in code |
+| 2026-11-07 23:18 IST | "THE ONE-PAGE RULE, LIVE": every save is fitted to one page, by code. | `ApprovalQueuePage.tsx:1983`; `pageFitEdit.ts` |
+| 2026-11-21 14:45 | "never a second confirm on Approve" (the one-click ruling). | `ApprovalQueuePage.tsx:531` |
+| 2026-11-21 15:34 | "every edit he prompts in the resume chat is applied and done … NO Apply button". | `AiEditPanel.tsx:4-5` |
+| 2026-11-24 (S44a) | "rm The old Apply / 'Apply all' cards in resume chat". | `aiEdit.ts:36`; `AiEditPanel.tsx:10` |
+| 2026-11-24 (S45) | The chat reply must be readable ("very shit reply"). | `aiEdit.ts:55` |
+| 2026-11-24 (S24) | The claim notice rewritten ("rip empathy ux"). | `diffModel.ts:387` |
 
 ## How it works
 
-### Flow
-
-```mermaid
-flowchart TD
-  T[tailor writes tailored_profile] --> AU[auditor]
-  AU -->|clean| AC[audit_clean]
-  AU -->|flagged| AF[audit_flagged]
-  AC -->|auditor| AA[awaiting_approval]
-  AF -->|auditor| AA
-  AA --> Q[Approval queue page]
-  Q -->|AI chat edit: fit to one page, guarded save| AA
-  Q -->|Approve, human, re-check if edited| AP[approved]
-  Q -->|Reject, human| DF[dropped_filter]
-  AP --> D[dispatch-apply: apply-kit always, applier if switch on]
-```
-
 ### Loading the queue
 
-- The page reads `applications` where `status = 'awaiting_approval'` for the signed-in user.
-- Order: `status_changed_at` desc, ties by id (`queueOrder.ts`). Not `created_at` (discovery time) and
-  not `updated_at` (it moves on every edit, so a card would jump mid-review).
-- `diffAdapter.ts` builds the diff: it rebuilds the ORIGINAL tailored resume from `tailor_refs` plus the
-  pinned master version, and compares it with the stored resume. "Edited" is never stored; it is derived.
-- `queueView.ts` applies sort, work-type filter and search. Rows with no real value (no salary, no
-  measured coverage) sort last; they are never given a fake 0.
+1. `startQueuePrefetch` runs at app load (`apps/web/src/App.tsx:22`). It fires only for `/approvals` or `/`, and only with a stored session (`queuePrefetch.ts:99`, `:105`). The page takes the result once, if it is under 30 s old (`queuePrefetch.ts:90`, `:115`; `ApprovalQueuePage.tsx:788`).
+2. `readQueue` sends two reads in parallel (`queuePrefetch.ts:21`, `:78`):
+   - the newest `master_profiles` row (`:27-37`);
+   - `applications` at `awaiting_approval` with `jobs!inner`, excluding postings that are gone (`jobs.disappeared_at is null`, `:68-71`, S41b), ordered by `status_changed_at` desc (`:75`). The S41b reason: a row was approved a week after its posting left the board (`:59`).
+3. Rows pinned to an older master version get one parallel read per version (`ApprovalQueuePage.tsx:842-859`).
+4. Order: newest in review first, ties by id; the timestamp's shape is checked first (`queueOrder.ts:21-34`).
+5. Job descriptions load after first paint, in one read (`ApprovalQueuePage.tsx:1041`, `:1052-1061`). The chat stays locked until they land (`jdPending`, `AiEditPanel.tsx:426`).
+6. The resume preview mounts only when opened (`ApprovalQueuePage.tsx:2488-2490`).
 
-### Reviewing a card
+### The claim notice (S24, `05585479`)
 
-| Element | File | What it does |
-|---|---|---|
-| Diff / review | `DiffView.tsx`, `diffModel.ts` | Shows flagged claims. Each has "Keep it, I can defend it". Approve stays locked until every flagged claim is kept. |
-| "Changes by AI (N)" | `DiffView.tsx` | Collapsed list of lines the AI changed or removed, each with **Reset** back to the tailor's text. This is the chat's undo. |
-| ATS score chip | `diffModel.ts` `coveragePercent` | A closed union: `measured` (a percent) or `unmeasured`. No JD keywords never reads as "0%". |
-| Resume preview | `apps/web/src/features/resume-preview/ResumePreview.tsx` | The real template in a sandboxed iframe (no scripts). "Download PDF" opens the browser print dialog. |
-| Skill attest | `attestSkill.ts` | Vouching for a skill the master lacks writes a new master version first, then adds it to the resume and re-pins the row. Exception (2026-11-12, `2523886a`): a skill the row's pinned master already holds is added at that pin, with no master write and no re-pin. |
-| Bullet attest | `attestBullet.ts` | Same rule for a brand-new bullet. On a row pinned to an older master, a new bullet is refused with a message naming the pinned version (2026-11-12, `714a3d72`). |
+When the auditor finds words it cannot trace to the master, the card shows a notice instead of the old red alarm band.
+- **Copy** (`claimNoticeCopy`, `diffModel.ts:396-411`):
+  - heading "Check N phrase(s) before approving";
+  - lead "…not in your master profile. It may be a fair rewording, or something you never did. Only you can tell.";
+  - instruction "Keep each one that is true to unlock approval. To change or drop one, ask the AI chat."
+- The function takes the **count only**. The old band spliced a claim into a sentence and printed "...social media. work." (`diffModel.ts:389-393`).
+- **Render:** `FabricationAlert` renders `<section className="claim-notice">` (`DiffView.tsx:325`, `:346`), only when claims remain (`DiffView.tsx:1001-1002`). Each claim has an "It's true, keep it" toggle with `aria-pressed` (`:378-393`).
+- **Gate:** Approve stays disabled until every claim is decided (`DiffView.tsx:921-923`).
+- Test: `apps/web/test/claimNotice.test.ts`.
 
-### The AI resume chat (resume assist)
+### The AI resume chat
 
-- UI: `AiEditPanel.tsx`. Contract: `aiEdit.ts`. Memory: `resumeChat.ts` (table `resume_chat_messages`,
-  migration `20261101120000`). Server: edge function `supabase/functions/resume-assist/` (`assist.ts`).
-- Teja types an instruction, for example "add Kafka to skills, make b2 about latency".
-- The browser sends a compact projection: bullets under short ids (`b0`, `b1`), entries (`e0`), and a
-  capped list of master items not on the resume (`m0`, `n0`). The model never sees refs, so it cannot
-  invent one.
-- Gemini answers with **ops only** (changes), never a full resume. Op kinds include `edit`, `add_skill`,
-  `remove_skill`, `remove_entry`, `new_bullet`, moves and add-backs. Dropped ops come back named in
-  `rejected`, so the chat reply is never the only account.
-- `resume-assist` never writes. Each op maps onto the page's own `EditAction`, the same action a click
-  would make. The AI gets no new write path.
-- The browser writes chat history, not the edge function. RLS lets the user append only their own rows.
-- Replies stream: the panel shows live status and the reply text as it arrives (`77ff4d03`, 2026-11-18).
-  The stream gives up if the first chunk is late, and a Gemini key cools down after 3 straight 429s
-  (`07067197`, 2026-11-21).
-- Prompts queue first in, first out. Each is sent after the previous reply and its auto-applied edits land
-  (`5414b39c`, 2026-11-12).
-- A skill add that would wrap its group onto a second line is refused, naming the group. Saying "all"
-  allows it, with a notice (`c01372e7`, 2026-11-12).
-- A bullet swap (remove one line, add a new one under the same entry) saves as one change, judged on its
-  end state (`1dd56317`, 2026-11-21).
-
-**Auto-apply rules** (`shouldAutoApply` in `aiEdit.ts`):
-
-| Op | Applies by itself? | Why |
-|---|---|---|
-| `edit` (bullet text) | Only when rule 5 of the auditor finds it grounded | The untrusted JD is in the prompt and could steer wording. |
-| Summary edit | No | No rule 5 for the summary. |
-| Bullet remove, move, add-back | Yes | No new text; resume-only; Reset undoes it. |
-| `add_skill` | Only if the master already has it | A new skill would land in the master under the AI's chosen group. |
-| `remove_skill` | Only if Teja named that skill | "trim my skills" names none. |
-| `remove_entry` | Only if Teja named the whole entry ("rm X", ruling 2026-11-21 14:36) | Biggest single change; a posting could ask for it. A partial or unnamed one waits for the click. |
-| `new_bullet` | No, always a click | It writes a new claim into the master. |
-| `set_role` (job title) | No, always a click | An employer verifies job titles (`c28c5ab8`, 2026-11-11). |
-
-Other ops wait as cards. "Apply all (N)" applies the open ones.
+- **Request:** `requestAssist` calls the `resume-assist` edge function. It streams NDJSON through `invokeEdgeStream` when progress is wanted, otherwise it uses `invokeEdge` (`aiEdit.ts:1473-1497`). Every ask carries `server_apply: true`, `application_id` and `chat_id` (`aiEdit.ts:115-125`, `:1143-1160`).
+- **The server applies the edit**, even with the tab closed. The panel prints the reply (`replyText`, which starts "Done." or "Nothing changed.", S45), then re-reads the row (`AiEditPanel.tsx:334-356`; `ApprovalQueuePage.tsx:1632`).
+- **Threads** live in `resume_chat_messages`, one or more per row, with the last 10 messages as history (`resumeChat.ts:20-24`, `:144-171`).
+- **Closed op union, strict reader.** The 12 kinds are listed in `AssistOp` (`aiEdit.ts:181-203`). One unknown op, or a malformed `rejected` / `applied` list, refuses the whole answer (`aiEdit.ts:1521-1538`). Therefore **the web must ship before `resume-assist` emits a new op kind** (repo `CLAUDE.md` §3).
+- **Server-only kinds:** `add_group` and `fit_group` are expanded server-side (`supabase/functions/resume-assist/assist.ts:86-87`).
+- **Personal details** (name, email, phone, links, location) are never changed by the chat. This is a server prompt rule (`assist.ts:677-683`) with no web-side code; `set_role` is the job-title exception (`assist.ts:693`).
+- **Old stored op cards** render as plain text, with no Apply button (S44a, `aiEdit.ts:36-39`).
 
 ### Saving an edit: one write path
 
-Every edit (AI op, attest, Reset) ends in `saveTailoredEdit.ts`:
+`saveTailoredEdit` (`supabase/functions/_shared/resume-edit/save-tailored-edit.ts:349`, re-exported by
+`saveTailoredEdit.ts:6`) runs these steps in order:
+1. resume shape check (`:354`);
+2. re-pin consistency (`:363-372`);
+3. `tracesToMaster` (`:376`);
+4. `UPDATE applications set tailored_profile` filtered on `status = 'awaiting_approval'` and the expected `updated_at` (`:385-411`);
+5. an `application_events` note as `human` (`:300-315`).
 
-1. **Fit to one page first** (`pageFitEdit.ts`). It runs the tailor's own `fitToOnePage`
-   (`supabase/functions/_shared/tailor/page-trim.ts`) on the edited resume. Typography shrinks first (the
-   renderer picks it). Then content is cut in `TRIM_ORDER`: `project_bullet_over_cap`, `weakest_bullet`,
-   `project_bullet_to_floor`, never below the floors. Certifications and achievements are never cut. If the floors overflow, or the resume cannot be measured,
-   the edit is **refused** (fail closed). Every cut is shown as a toast ("Trimmed to fit one page: ...")
-   and recorded as `page_fit_trimmed`.
-2. **Atomic batch save.** An AI batch is saved in one write (`onEditBatch`, required since T16, 2026-11-10),
-   judged on its end state, so a batch never lands half-applied. The old per-op `preflightBatch` is gone.
-3. **Write the resume** (`applications.tailored_profile`), with shape, R0' (every node traces to the
-   pinned master under its true parent), status and stamp guards.
-4. **Write a note** in `application_events` (append-only): who changed which words.
+The database backstop is `guard_tailored_profile_freeze`: `tailored_profile` is writable only at `scored`,
+`audit_flagged` and `awaiting_approval` (`20261006190000_freeze_tailored_profile_outside_review.sql:82`, `:87`).
 
-`saveTailoredEdit` never throws. If a write's fate is unknown, it re-reads the row and shows what is
-really stored.
+**Attest** puts a new skill or bullet into the master first, then re-pins the row (`ApprovalQueuePage.tsx:1725`,
+`:1836`; `_shared/resume-edit/attest-skill.ts:4-13`).
 
 ### Approve and Reject
 
-Both go through `settle()` in `ApprovalQueuePage.tsx`, which calls the RPC
-`advance_application_status` with agent `human`. Never a bare UPDATE (a bare update skips the claim
-release and strands the row).
+The single write is `settle(ids, 'approved' | 'dropped_filter')`. It calls `advance_application_status` with
+`p_agent: 'human'` (`ApprovalQueuePage.tsx:1204-1206`, `:1358-1373`). `p_expected_updated_at` is sent for
+approvals only (`save-tailored-edit.ts:231-234`).
 
-- **Per-row calls, up to 4 at once** (`SETTLE_CONCURRENCY` in `ApprovalQueuePage.tsx`, `c8d0cd9b`).
-  "Approve all" is still one RPC per row, never one bulk call. Each row writes only its own outcome, so a
-  failed row never marks another, and the failure names the row.
-- **Stale guard.** Each call passes the row's stamp (`updated_at`). If the row changed since Teja saw it
-  (another tab, a re-tailor), the RPC refuses with `PT409`
-  (migration `20261008130000_advance_status_expected_updated_at_and_master_version.sql`). The card says so.
-- **Re-check on Approve.** If the row has edits, `checkBeforeApprove` (`approveCheck.ts`) runs the
-  auditor's own function on the stored resume. Anything but a clean verdict holds the row: "Not approved
-  yet: your edits were re-checked against your master profile..." A second click ("Approve with these")
-  sends it.
-- **Batch re-checks bucket.** "Approve all" sends only rows that are still Bucket A at send time, and only
-  rows the current filter shows. A hidden row is never approved unseen.
-- **What is recorded.** `p_detail` carries the kept claims, `edited_lines`, `edited_refs` and the
-  review path (for example `bucket_a_batch`).
-- **Reject** sits behind `InlineConfirm` (no browser dialogs, repo rule). It moves the row to
-  `dropped_filter` (edge: "Human declined. A human is the last filter in the cascade.").
+| Click | Edge | Migration |
+|---|---|---|
+| Approve (one card, or the Bucket A batch) | `awaiting_approval -> approved` | `20260909234900_status_transition_guard.sql:131` |
+| Reject | `awaiting_approval -> dropped_filter` (there is no `rejected` status; the toast says "rejected", `:1502`) | `20260909234900_status_transition_guard.sql:132` |
+| (not on this page) re-tailor | `awaiting_approval -> passed_filters` (human) | `20261101173000_master_change_reruns_pipeline.sql:45` |
 
-### After approve
+**The re-check:** an edited row (one with edits) is re-audited on Approve by `checkBeforeApprove`
+(`approveCheck.ts:72`). Anything but `clean` holds the row; a second click on the same stamp sends it
+(`ApprovalQueuePage.tsx:1324-1351`).
 
-`dispatchApply.ts` asks the `dispatch-apply` edge function once. Since `5c3ce87` it always starts the
-kit builder (`apply-kit.yml`) and starts the applier only when Teja's auto-apply switch is on. The
-answer is read into a closed union (`dispatched`, `skipped`, `error`). A failure shows "Approved, but
-GitHub did not start the run: ...". The approval itself still stands.
+**After approve:** one `dispatch-apply` call per approve action, and only when at least one row moved
+(`ApprovalQueuePage.tsx:1490`; `dispatchApply.ts:38`).
+- The function always dispatches `apply-kit.yml`.
+- It dispatches `apply.yml` only when `system_settings.auto_apply_on_approve` is true (`supabase/functions/dispatch-apply/handler.ts:119-124`).
+- The toasts say which of the two happened (`approveDispatchToast.test.ts`).
 
-## Rules and guardrails
+## Bulk-move warning (2026-11-07, process rule)
 
-- **Only a human approves.** Enforced by the transition graph, not by review. Check:
-  `select * from application_status_transitions where from_status = 'awaiting_approval'`.
-- **The AI proposes; it never writes.** All writes go through `saveTailoredEdit`.
-- **Every line traces to the master.** A new claim goes into the master first (attest), then onto the
-  resume.
-- **One page, always.** Fitted on every save, by code, not by the AI.
-- **Fail closed.** A check that cannot run holds the row (`unverified`), never passes it.
-- **Bulk-move warning (process rule).** Teja ruled after an incident on 2026-11-07 09:49 IST: before
-  any bulk status move on queue rows (re-tailor, sweep, re-gate), tell Teja to stay off the Approval
-  queue until it finishes, and tell him again when done. That day a re-tailor of 13 rows ran while he
-  was approving; only 1 approval reached the DB. The page's stale guard names such clicks, but it
-  cannot stop them; only the warning can.
-- **No native dialogs** (`alert`, `confirm`). Use `apps/web/src/app/InlineConfirm.tsx`.
+On 2026-11-07 a re-tailor of queue rows ran while Teja was approving, and it swallowed his approve clicks. Teja's
+ruling: before any bulk status move on queue rows (re-tailor, sweep, re-gate), tell him to stay off the Approval
+queue until it finishes, then tell him when it is done.
 
-## Known gaps and open questions
+**No code enforces this** (no hit in `features/approval/`). The page's stale-click guard (below) names a click
+that lost the race, but it cannot prevent the race.
 
-- **Bulk-move warning is not in code.** Nothing stops an orchestrator re-tailor while the page is open.
-- **Re-tailored rows need re-approval.** A one-page re-tailor sends approved rows back
-  (`awaiting_approval/approved -> passed_filters`); Teja must approve them again.
-- **"Human" means "no agent key".** Anyone holding Teja's JWT who omits the header is treated as human
-  (repo `CLAUDE.md` §7).
-- **Attest is two writes.** Master insert, then the row update. If the second fails, the master keeps the
-  new version and the row is unchanged. Full atomicity would need a DB function.
-- **Chat history window.** `resumeChat.ts` reads one page of rows per application; long chats would need
-  paging.
-- **In progress (uncommitted).** Peer edits to the resume preview and manual-apply files are not described
-  here.
+## Edge cases and failure modes
+
+| Case | What happens | Code |
+|---|---|---|
+| No Supabase client | "Not connected to the database. Nothing was recorded." | `ApprovalQueuePage.tsx:1221` |
+| Queue read fails | "Could not reach the application queue…", never an empty "done" state | `ApprovalQueuePage.tsx:803` |
+| No session at prefetch | Prefetch skipped (an RLS read would come back empty, not failed) | `queuePrefetch.ts:105` |
+| Posting gone from the board | Row excluded from the queue | `queuePrefetch.ts:71`; `approvalGonePostings.test.ts` |
+| Row changed since load (another tab, an agent, a re-tailor) | RPC refuses with PT409; the card says why nothing was approved | `ApprovalQueuePage.tsx:1392-1429`; migration `20261008130000_advance_status_expected_updated_at_and_master_version.sql` |
+| Guard refusal 42501 / 23514 | The row is re-read before any claim; unconfirmed rows stay locked | `ApprovalQueuePage.tsx:1387-1394`, `:1461` |
+| Double click / Approve all | Rows lock before the first await; at most 4 settle at once | `ApprovalQueuePage.tsx:1231-1235`, `:402` |
+| Reject on a stale card | No stamp gate on rejects | `ApprovalQueuePage.tsx:380-383` |
+| Re-audit cannot run (no master, no resume, auditor throws, bad shape) | `unverified`: held, fail closed | `approveCheck.ts:79-107` |
+| `resume-assist` 503 (Gemini busy) | "The AI is busy right now; try again in a minute." | `aiEdit.ts:1340`, `:1504-1510` |
+| `resume-assist` 429 | No branch of its own; the function's `message` is shown if present, else a plain sentence | `aiEdit.ts:1512-1514` |
+| Session revoked | One refresh and retry, then sign out with a plain sentence | `aiEdit.ts:1484`; `apps/web/src/data/edgeCall.ts:145` |
+| AI answer with an unknown op or a malformed list | Whole answer refused: "The AI answer had an unexpected shape." | `aiEdit.ts:1521-1538` |
+| AI answer lands after the page unmounts | No write | `approvalUnmountedWrite.test.ts` |
+| JD not loaded yet | Chat locked | `AiEditPanel.tsx:426` |
+| Save on a row that moved | The UPDATE matches zero rows (status and stamp filter); the save reports it, never throws | `save-tailored-edit.ts:405-411` |
+| Attest: master insert succeeds, row update fails | The master keeps the new version; the row is unchanged (two writes, not one transaction) | `_shared/resume-edit/attest-skill.ts:4-13` |
+| `dispatch-apply` fails after approve | "Approved, but GitHub did not start the run: …"; the approval stands | `ApprovalQueuePage.tsx:1201` |
+
+## How to check it live
+
+- The edges: `select * from application_status_transitions where from_status = 'awaiting_approval'`.
+- What is waiting: `select count(*) from applications where status = 'awaiting_approval'`.
+- Auto-apply switch: `select auto_apply_on_approve from system_settings`.
+- Deployed `resume-assist` / `dispatch-apply`: Supabase MCP `list_edge_functions` (read `updated_at`). Work after
+  2026-11-24 is on `main`; deploy pending as of 2026-12-03.
+- Web tests: `cd apps/web && node --test "test/approval*.test.ts" "test/approve*.test.ts" "test/aiEdit*.test.ts" "test/claimNotice.test.ts"`.
+
+## Known gaps
+
+- The bulk-move warning is a process rule with no code.
+- "Human" means "no agent key": anyone holding Teja's JWT who omits the header is treated as human (repo `CLAUDE.md` §7).
+- Attest is two writes, not one transaction (see the table above).
+- Stale comments: `aiEdit.ts:1145` ("nine shapes"; there are 12). `save-tailored-edit.ts:223` names two human edges out of `awaiting_approval`; there are three. The shared twin headers (`save-tailored-edit.ts:1-4`, `attest-skill.ts:1-3`) still say "TEMPORARY TWIN", but the web files are re-exports now.
 
 ## Related docs
 
-- [Pipeline end to end](../../architecture/pipeline-end-to-end.md)
-- [Schema and status graph](../../db/schema-and-status-graph.md)
-- [Edge functions](../../functions/README.md)
-- [Web app](../../features/web-app.md)
-- [CI and workflows](../../ops/ci-and-workflows.md)
-- [Resume tailoring](resume-tailoring.md)
-- [Matching and scoring](matching-and-scoring.md)
-- `PROJECT_PLAN.md` §11, "The honesty gate — worked example"
+[Web app](../../features/web-app.md) · [Resume tailoring](resume-tailoring.md) · [Matching and scoring](matching-and-scoring.md) ·
+[Auto apply](auto-apply.md) · [Manual apply lane](manual-apply-lane.md) · [UI docs](../../ui/README.md)

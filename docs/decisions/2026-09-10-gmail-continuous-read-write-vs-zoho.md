@@ -84,7 +84,7 @@ Costs Zoho would add, none of which Gmail has:
 
 - **A mailbox migration**, and recruiters replying to an address Teja no longer
   watches is a silent, unrecoverable failure — the same reasoning that already
-  ruled out `campushub@mlrit.ac.in` for surviving graduation.
+  ruled out `<college-workspace-email>` for surviving graduation.
 - **A new secret** in Supabase and in the worker.
 - **A rewrite** of the working `email-tracker.gs` plus its
   `applyyTestConnection` no-op probe.
@@ -100,12 +100,12 @@ that is a different product decision and §17.1 says sending stays manual.
 ## 4. A premise defect in §12, found while writing this
 
 §12 rejects IMAP with: *"Since 14 March 2025 Google Workspace requires OAuth for
-third-party Gmail access. `campushub@mlrit.ac.in` is a Workspace account, so
+third-party Gmail access. `<college-workspace-email>` is a Workspace account, so
 that door is closed."*
 
 **That reasoning does not apply to the mailbox actually chosen.** §12 itself
 decides, three paragraphs later, that the tracker mailbox is
-**`tejamallam00@gmail.com`** — a personal consumer account, explicitly *not*
+**`<portal-gmail>`** — a personal consumer account, explicitly *not*
 Workspace. So the recorded reason for closing the IMAP door is about an account
 this system does not use.
 

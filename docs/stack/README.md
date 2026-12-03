@@ -23,12 +23,12 @@ For open security findings, read
 
 | File | Covers |
 |---|---|
-| [2026-11-05-overview.md](2026-11-05-overview.md) | one-page summary; start here |
+| [../SYSTEM_ARCHITECTURE.md](../SYSTEM_ARCHITECTURE.md) | one-page summary; start here (replaced `2026-11-05-overview.md` on 2026-12-03) |
 | [2026-11-05-languages-loc-files.md](2026-11-05-languages-loc-files.md) | language share, lines of code, files, largest files |
 | [2026-11-05-frameworks-dependencies.md](2026-11-05-frameworks-dependencies.md) | runtimes, frameworks, every dependency and its version |
-| [2026-11-05-services-agents-modules.md](2026-11-05-services-agents-modules.md) | runtime units, agents, modules, tests |
-| [2026-11-05-integrations-apis-ci.md](2026-11-05-integrations-apis-ci.md) | external services, APIs in and out, workflows, hosting config |
-| [2026-11-05-database.md](2026-11-05-database.md) | tables, RLS, functions, triggers, enums, live state |
+| [../functions/README.md](../functions/README.md), [../worker/README.md](../worker/README.md), [../architecture/agents.md](../architecture/agents.md) | runtime units, agents, modules (replaced `2026-11-05-services-agents-modules.md`) |
+| [../ops/ci-and-workflows.md](../ops/ci-and-workflows.md), [../technical/README.md](../technical/README.md) | workflows, integrations, hosting config (replaced `2026-11-05-integrations-apis-ci.md`) |
+| [../db/schema-and-status-graph.md](../db/schema-and-status-graph.md) | tables, RLS, functions, triggers (replaced `2026-11-05-database.md`) |
 
 ## Regenerate
 

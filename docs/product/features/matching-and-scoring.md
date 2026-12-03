@@ -1,6 +1,7 @@
 # Matching and scoring (the Matcher)
 
-_Written 2026-11-08 against 2a9ac31._
+_Rewritten 2026-12-03 against origin/main `515985a1`. Engineer reference: [matcher](../../functions/matcher.md),
+[jd-refetch](../../functions/jd-refetch.md), [job-link-intake](../../functions/job-link-intake.md)._
 
 ## What it is
 
@@ -10,56 +11,28 @@ score from 0 to 100. Then it decides one of three things:
 
 | Result | Status move | Meaning |
 |---|---|---|
-| advance | `passed_filters -> scored` | Good enough to tailor a resume for it. |
-| drop | `passed_filters -> dropped_filter` | Score below the floor (30). Stops here. |
-| fail | `passed_filters -> failed` | The job can never be scored (for example, no description). |
+| advance | `passed_filters -> scored` | Score 30 or more (or a pasted job). The Tailor picks it up. |
+| drop | `passed_filters -> dropped_filter` | A pre-gate rule failed, or the score is below 30. Stops here. |
+| fail | `passed_filters -> failed` | The job can never be scored (for example, no title or no description), or Gemini's answer was unreadable twice. |
 
-It is an edge function: `supabase/functions/matcher/index.ts`. The scoring logic
-lives in `supabase/functions/_shared/match/`.
+The Matcher is the **second net**. The [screener](../../functions/screener.md) is the first (cheap rules).
+The Matcher re-runs those rules (the pre-gate) and is then the first step that spends a Gemini call,
+so it is the most expensive filter that still runs before a human looks.
 
-The Matcher is the **second net**. The screener is the first net (cheap rules:
-title, tech words, country, experience). The Matcher is the first step that
-spends a Gemini call, so it is the most expensive filter that still runs before
-a human looks.
+## Who sends a job to the Matcher
 
-## Why it exists
+A job in "Ready to tailor" (`passed_filters`) does **not** move on by itself. Teja ruled 2026-11-18 21:45 IST:
+"they don't need to directly reach approval, they need to go to ready to tailor; only the jobs which I add
+through the Add job link button need to go directly to the approval queue."
 
-**The problem.** Scouts find thousands of jobs. The screener removes the clearly
-wrong ones, but many weak fits still pass. Each row that reaches the Tailor costs
-one more Gemini call, and each row that reaches the approval queue costs Teja's
-time. Without a score, a 5/100 job was tailored, audited and queued exactly like
-a 90/100 job (see the header of `_shared/match/score-threshold.ts`).
-
-**The decisions, in order:**
-
-| Date | Decision | Where |
+| Road | What starts the Matcher | Where the row ends |
 |---|---|---|
-| 2026-09-16 | Use a tested rubric (4 weighted dimensions, 5 bands) from a real job search, not invented weights. | `docs/harvest/2026-09-16-ai-job-search-harvest-plan.md` §P3, `_shared/match/rubric.ts` |
-| 2026-09-18 | Matcher wired to Gemini with the key pool. | commit `92f2129` |
-| 2026-10-05 | Rows below 45 (the `moderate` band floor) are dropped instead of tailored. | commit `25b4b5c` |
-| 2026-10-09 | Teja ruled option (d): the matcher re-runs the screener's tech gate before scoring, so old backlog rows do not each cost a Gemini call. | `matcher/tech-pregate.ts` header |
-| 2026-10-31 | A job Teja pasted by link is **never** dropped for a low score. | commit `f5b3914`, `isHumanPicked` |
-| 2026-11-01 | Rows the Tailor would refuse are failed **before** the Gemini call; an unreadable answer is a strike, not an instant fail. | commits `4d57ce0`, `d57eb2d`, `matcher/fail-exit.ts` |
-| 2026-11-04 | Teja: "re-scored rows get re-screened". The pre-gate also runs work-auth and the experience ceiling. | `matcher/tech-pregate.ts` header |
-| 2026-11-06 | Teja first picked "Remove the floor", then reversed two minutes later: "keep the score… dont remove it". Floor stayed 45. | memory `applyyy-matcher-keeps-poor-scores.md` |
-| 2026-11-07 22:45 IST | Teja ruled: **"keep floor at 30 not 45"**. The `weak` band (30-44) now reaches approval. | commit `95df3f3` |
+| Scouted job, normal | Teja clicks "Send through pipeline" on the card, or dispatches `postscreen-drain.yml`, or `run-one.yml` | approval queue |
+| Scouted job with no description | `jd-refetch.yml` cron (3 slots a day, plus after each ATS scout): reads the JD, re-screens, then runs the pipeline. Teja 2026-11-21 14:41: "no-description jobs: Playwright confirm + read JD + tailor straight into the approval queue, on a cron." The one exception to the 11-18 rule. | approval queue, or dropped/failed |
+| Pasted link ("Add a job by link") | `job-link-intake` runs matcher -> tailor -> auditor itself, server-side | approval queue |
+| Backlog clean-up | `pregate-sweep.yml` (`?mode=pregate_only`): pre-gate only, no scoring, manual only | stays at Ready to tailor, or dropped |
 
-### Why the floor must never be removed
-
-Teja ruled 2026-11-06 and again 2026-11-07: the floor stays. It may move (it moved
-from 45 to 30) but only on a fresh ruling from Teja. The reasons:
-
-1. **Cost.** Every row above the floor costs a Tailor Gemini call, an Auditor
-   call, and Teja's review time. Without a floor, every `poor` row (0-29) would
-   do all of that.
-2. **Teja agrees with the drops.** He reads a drop reason such as "scored 22,
-   below the advance floor" and accepts it for senior, hardware or mainframe
-   roles.
-3. **Leaks are fixed upstream.** If a wrong job gets a high score, or a right job
-   gets a low score, the fix is in the screener rules or the rubric, not in
-   deleting the floor.
-4. **There is a human bypass already.** A job Teja wants anyway can be sent as a
-   human pick (pasted link). It is scored honestly but never dropped.
+`postscreen-drain.yml` keeps a daily cron, but that run only re-gates the approval queue and never scores.
 
 ## How it works
 
@@ -68,63 +41,66 @@ flowchart TD
     Q[applications at passed_filters<br/>oldest first, batch 10, max 25] --> K{kill switch on?}
     K -- off --> SKIP[200 skipped_disabled]
     K -- on --> M[read newest master_profiles row]
-    M --> P{pre-gate:<br/>tech, work-auth, experience}
-    P -- fails --> D1[dropped_filter<br/>drop_reason = gate code]
-    P -- passes or human pick --> U{usable job?<br/>tailor's own planner}
+    M --> U{usable job?<br/>tailor's own planner}
     U -- no --> F[failed]
-    U -- yes --> G[Gemini: 4 dimension scores + reasoning]
+    U -- yes --> H{pasted by Teja?}
+    H -- yes --> G
+    H -- no --> P{pre-gate: tech, work-auth, language,<br/>grad year, degree, salary, experience}
+    P -- fails --> D1[dropped_filter<br/>drop_reason = gate code]
+    P -- passes --> G[Gemini: 4 dimension scores + reasoning]
     G -- unreadable --> S{second strike?}
     S -- yes --> F
     S -- no --> R[stay at passed_filters, retry later]
     G -- ok --> W[weighted total 0-100]
-    W --> T{score >= 30<br/>or human pick?}
+    W --> T{score >= 30<br/>or pasted?}
     T -- yes --> SC[scored -> Tailor]
     T -- no --> D2[dropped_filter<br/>match_below_threshold]
 ```
 
 ### Step by step
 
-1. **Pick the queue.** Select `applications` at `passed_filters` whose job has not
-   disappeared from its board (`jobs.disappeared_at is null`), oldest first.
-   Default batch 10, max 25 (`DEFAULT_BATCH_SIZE`, `MAX_BATCH_SIZE` in
-   `matcher/index.ts`). `?application_id=<uuid>` targets one row.
-2. **Kill switch.** The shared fail-closed kill switch is read first. If it is
-   off, the run records `skipped_disabled` and spends nothing.
-3. **Master resume.** The newest `master_profiles` row is read. Its `version` is
-   pinned into the prompt and into the event, so a stale score can be detected
-   later. No master row means a 409 `no_master_profile`.
-4. **Pre-gate (no Gemini cost).** `matcher/tech-pregate.ts` runs the screener's
-   own functions in the screener's order: tech gate, then work-auth, then the
-   experience ceiling. Config comes from `_shared/pregate-config-loader.ts`, the
-   same loader the Auditor uses. A failed row is dropped with the gate's own
-   code in `drop_reason`. A human-picked row skips this gate.
-5. **Usable-job check.** `withUsableJob` in `matcher/fail-exit.ts` asks the
-   Tailor's own planner (`planTailorBatch`) whether the Tailor could ever run on
-   this job. If not (for example, no description), the row goes to `failed`
-   before any Gemini call.
-6. **Score.** `_shared/match/scorer.ts` builds the prompt
-   (`_shared/match/prompt.ts`) and calls Gemini through
-   `_shared/gemini/client.ts` (key pool, 429 retry, pacing). Rows run one by one,
-   with a per-run deadline (`_shared/agent/deadline.ts`) checked between rows.
-7. **Decide.** `decideScoreThreshold` in `_shared/match/score-threshold.ts`
-   returns `advance`, `drop` or `invalid`.
-8. **Write, then move.** `matcher/write-score.ts` writes `match_score` and
-   `match_reasoning` first (only while the row is still at `passed_filters`),
-   then calls `advance_application_status` with the `updated_at` stamp its own
-   write produced. A second, racing run gets PT409 and reports `skipped_stale`.
-9. **Settle failures.** `settleModelFailures` fails a row whose answer could not
-   be read only if (a) another row in the same run was read fine, and (b) the
-   same row was unreadable in an earlier run too. A first strike is recorded and
-   the row is retried.
-10. **Report.** The run row in `agent_runs` gets `rows_in`, `rows_out`,
-    `error_count`, `gemini_calls`. Since 2026-11-07 the response also has a
-    top-level `reason` (`matcher/run-reason.ts`): `target_not_found`,
-    `target_not_at_input_status`, `target_posting_gone` or `rate_limited`.
+1. **Pick the queue.** `applications` at `passed_filters` whose job is still on its board
+   (`jobs.disappeared_at is null`), oldest `created_at` first. Default batch 10, max 25.
+   `?application_id=<uuid>` targets one row.
+2. **Kill switch.** Read first; if off, the run records `skipped_disabled` and spends nothing.
+3. **Master resume.** The newest `master_profiles` row. Its `version` is pinned into the prompt and
+   the event, so a stale score can be detected later. No master row: 409 `no_master_profile`.
+4. **Usable-job check.** `withUsableJob` (`matcher/fail-exit.ts`) asks the Tailor's own planner whether
+   the Tailor could ever run on this job. If not, the row goes to `failed` before any Gemini call.
+5. **Pre-gate (no Gemini cost).** `matcher/tech-pregate.ts` runs the screener's own functions in the
+   screener's order. First objection wins; the row is dropped with that gate's code. A pasted job skips it.
+
+   | Gate | Drop code | Teja's rule |
+   |---|---|---|
+   | Title, keywords, seniority | `tech_gate`, `title_seniority`, `title_phd`, ... | 2026-10-09 option (d); title rules 2026-11-06 23:33 |
+   | Work authorisation | `work_auth` | Countries in `search_preferences.work_authorized_countries`; remote OK if tied to one of them or not country-locked (`search_preferences.remote_location_policy`); unclear location is kept (2026-11-04/05) |
+   | Spoken language | `language_required` | Languages in `search_preferences.spoken_languages` (ruled 2026-11-23); a JD that states no language is accepted |
+   | Graduation year | `grad_year_mismatch` | Year in `search_preferences.graduation_year` (ruled 2026-11-23) |
+   | Advanced degree | `degree_mismatch` | Master's/PhD hard requirement drops (S25, 2026-11-24) |
+   | Salary band | `salary_below_min`, `salary_above_max` | The band Teja ruled 2026-11-24 19:06, stored in `search_preferences.min_salary`/`max_salary` (per year); no salary stated = pass |
+   | Experience ceiling | `experience_ceiling` | `filter_rules` experience_ceiling `max_years` |
+
+   There is no CGPA rule and no age rule (Teja: never skip a job for age). Full rule text and edge cases:
+   [Screening](screening.md). Config comes from `_shared/pregate-config-loader.ts`, the same loader the
+   Auditor uses, so the stages read the same settings.
+6. **Score.** `_shared/match/scorer.ts` builds the prompt and calls Gemini through `_shared/gemini/client.ts`
+   (key pool, 429 retry, a 5 s gap between calls from `matcher/pacer.ts`). Rows run one by one, with a
+   per-run deadline checked between rows; unreached rows wait for the next run.
+7. **Decide.** `decideScoreThreshold` returns `advance`, `drop` or `invalid`.
+8. **Write, then move.** `match_score` and `match_reasoning` first (only while the row is still at
+   `passed_filters`), then `advance_application_status` with the stamp of that write. A racing run gets
+   PT409 and reports `skipped_stale`.
+9. **Settle unreadable answers.** A row whose answer could not be read is failed only if another row in
+   the same run was read fine AND the same row was unreadable in an earlier run too. A first strike is
+   recorded and retried.
+10. **Report.** `agent_runs` gets `rows_in`, `rows_out`, `error_count`, `gemini_calls` and notes. The
+    response has a top-level `reason` (`target_not_found`, `target_not_at_input_status`,
+    `target_posting_gone`, `rate_limited`).
 
 ### The score: four dimensions, one weighted total
 
-Gemini returns four integers (0-100) and a short `reasoning` string (max 600
-chars). `weightedTotal` in `_shared/match/rubric.ts` combines them:
+Gemini returns four integers (0-100) and a short `reasoning` (max 600 chars). `weightedTotal` in
+`_shared/match/rubric.ts` combines them:
 
 | Dimension | Weight | Question |
 |---|---|---|
@@ -134,124 +110,109 @@ chars). `weightedTotal` in `_shared/match/rubric.ts` combines them:
 | career | 30 | Does this role move his career forward? |
 
 Example: technical 70, experience 20, behavioral 60, career 50 gives
-`(70*30 + 20*25 + 60*15 + 50*30) / 100 = 50`, rounded half-up. That is
-`moderate`, so it advances.
+`(70*30 + 20*25 + 60*15 + 50*30) / 100 = 50`, `moderate`, so it advances.
 
-### The bands
+### The bands and the floor
 
-| Band | Range | Rubric meaning | What happens now |
+| Band | Range | Rubric meaning | What happens |
 |---|---|---|---|
 | strong | 75-100 | Definitely apply | advance |
 | good | 60-74 | Apply, address gaps | advance |
-| moderate | 45-59 | The human-review band | advance |
-| weak | 30-44 | Probably skip, unless there is a strategic reason | advance (since 2026-11-07) |
+| moderate | 45-59 | Human-review band | advance |
+| weak | 30-44 | Probably skip, unless there is a strategic reason | advance |
 | poor | 0-29 | Skip | **drop**, `match_below_threshold` |
 
-The band edges in `rubric.ts` did not change on 2026-11-07. Only the advance floor
-moved down one band. The reason given in the code: "the strategic reason is his
-call, not the Matcher's."
+The floor is `MATCH_ADVANCE_FLOOR = 30` in `supabase/functions/_shared/match/score-threshold.ts`. The check is
+`score >= 30`: a `>` would drop a 30, the first score Teja asked to see. A mirror, `MATCHER_ADVANCE_FLOOR`, in
+`_shared/pipeline/row-pipeline.ts` feeds the web sentence "Dropped by the matcher: it scored N, below the
+matcher's advance floor" (`apps/web/src/features/pipeline/DrawerAppCard.tsx`); `apps/web/test/rowPipelineParity.test.ts`
+fails if the two differ.
 
-### Where the floor lives
+### Why the floor must never be removed
 
-- `MATCH_ADVANCE_FLOOR = 30` in `supabase/functions/_shared/match/score-threshold.ts`.
-- A mirror, `MATCHER_ADVANCE_FLOOR = 30`, in
-  `supabase/functions/_shared/pipeline/row-pipeline.ts`. The web uses it for the
-  sentence "Dropped by the matcher: it scored N, below the matcher's advance floor"
-  (`apps/web/src/features/pipeline/DrawerAppCard.tsx`).
-- `apps/web/test/rowPipelineParity.test.ts` fails if the two numbers differ.
-- `score-threshold.test.ts` pins 30 and checks 29 drops and 30 advances.
+Teja ruled 2026-11-06 ("keep the score… dont remove it") and 2026-11-07 22:45 IST (**"keep floor at 30 not 45"**).
+It moves only on a fresh ruling.
 
-The check is `score >= 30`. A `>` would drop a 30, which is the first score Teja
-asked to see.
-
-### What starts the Matcher
-
-Nothing runs it on a schedule. Every run is started by a human or by a human action.
-
-| Trigger | File | Notes |
-|---|---|---|
-| Web "run" button on a row or page | `apps/web/src/features/pipeline/rowPipeline.ts` | 10 rows per click |
-| Pasted job link | `supabase/functions/job-link-intake/` | starts matcher -> tailor -> auditor for that one row |
-| One row by hand | `.github/workflows/run-one.yml` | one row per dispatch |
-| Drain the queue | `.github/workflows/postscreen-drain.yml` | manual dispatch only. Its daily cron only re-gates the approval queue and never scores (Teja ruled 2026-11-18 21:45 IST, reversing the superseded 2026-11-09 after-each-scout ruling). Scouted rows wait in Ready to tailor |
-| Gemini-free sweep | `.github/workflows/pregate-sweep.yml` | `?mode=pregate_only`, pre-gate only, up to 500 rows a page, no scoring |
+1. **Cost.** Every row above the floor costs a Tailor call, an Auditor call and Teja's review time.
+2. **Teja agrees with the drops** for senior, hardware or mainframe roles.
+3. **Leaks are fixed upstream**, in the screener rules or the rubric, never by deleting the floor.
+4. **There is a human bypass.** A job Teja wants anyway can be pasted by link. It is scored honestly but never dropped.
 
 ### What about ATS keywords?
 
-The Matcher does **not** count keywords. It asks Gemini for a judgement on four
-dimensions. ATS keyword work happens later, in other steps:
-
-- **Keyword coverage** in the approval view: `apps/web/src/features/approval/diffModel.ts`
-  (`KeywordCoverage`) shows which job-description keywords the tailored resume
-  covers, and whether each is backed by the master resume, a flagged claim, or
-  Teja's own edit.
-- **Dropped keywords**: the Auditor reports `jd_keyword_dropped` findings
-  (2026-11-07), shown in the same approval view.
-- **ATS parse check**: `worker/src/ats-parse-check.ts` runs the final PDF through
-  a real text extractor, to prove an ATS can read it.
+The Matcher does not count keywords. Keyword work happens later: keyword coverage in the approval view
+(`apps/web/src/features/approval/diffModel.ts`), the Auditor's `jd_keyword_dropped` findings, and the
+ATS parse check on the final PDF (`worker/src/ats-parse-check.ts`).
 
 ## Rules and guardrails
 
-- **Never remove the floor.** Change it only on a fresh ruling by Teja (2026-11-06,
-  2026-11-07). Fix leaks in the screener (`supabase/functions/_shared/screen/`)
-  or the rubric instead.
-- **Missing data is never a score.** A missing, null, NaN or out-of-range
-  dimension makes `weightedTotal` throw. It never becomes 0. A non-integer total
-  (like 0.82) is `invalid`, never rescaled to 82.
-- **A veto is not a low score.** Location, work-auth, salary and experience limits
-  are pass/fail gates, not lost points. A strong technical match must not
-  outvote a deal-breaker (`rubric.ts` header, `salary-gate.ts` header).
-- **Untrusted posting text stays fenced.** Title, company, location and
-  description go inside `<<<BEGIN_UNTRUSTED_JOB_POSTING>>>` in the user content.
-  Only the policy and the master resume go in the system instruction. The answer
-  schema has no field where an injection could do harm.
-- **Payload before status.** Score is written first, status moved second, both
-  guarded against a second run.
-- **Drops are one-way for agents.** No agent may move a row out of
-  `dropped_filter`. Only a human can, through the pasted-link edge
-  `dropped_filter -> passed_filters` (migration `20261031200000`).
-- **Human pick is honest.** A pasted job still gets a real score, written to the
-  row, so the approval card shows the true fit. It just is not dropped.
-- **Drop reason is a bare code** (`match_below_threshold`), so a group-by counts
-  one reason. The score and band go in the event's `p_detail`.
+- **Never remove the floor.** Change it only on a fresh ruling by Teja.
+- **Missing data is never a score.** A missing, NaN or out-of-range dimension makes `weightedTotal` throw;
+  it never becomes 0. A non-integer total (like 0.82) is `invalid`, never rescaled to 82.
+- **A veto is not a low score.** Location, work-auth, salary and experience limits are pass/fail gates,
+  not lost points (`_shared/match/rubric.ts` header, `_shared/match/salary-gate.ts` header).
+- **Missing data in a gate keeps the row.** Unknown location, no salary stated, no language stated, no
+  graduation year in the JD: all pass.
+- **Untrusted posting text stays fenced** inside `<<<BEGIN_UNTRUSTED_JOB_POSTING>>>`; only policy and the
+  master resume go in the system instruction.
+- **Payload before status**, both guarded against a second run.
+- **Drops are one-way for agents.** Only a human can move a row out of `dropped_filter` (pasted-link edge,
+  migration `20261031200000`).
+- **Drop reason is a bare code**, so a group-by counts one reason. Score and band go in the event detail.
+- **Gemini model by secret.** `GEMINI_MODEL` picks the model; optional `GEMINI_FALLBACK_MODEL` takes a turn
+  after a 503 and hands back after any transient failure (S30, 2026-11-24; on main, deploy pending as of 2026-12-03).
 
 Regenerate facts with these commands (never quote old counts):
 
 ```sql
--- How many rows the matcher dropped for a low score
-select count(*) from applications where drop_reason = 'match_below_threshold';
--- Score spread of rows the matcher advanced
+-- Drops by reason (pre-gate codes and match_below_threshold)
+select drop_reason, count(*) from applications where status = 'dropped_filter' group by 1 order by 2 desc;
+-- Score spread of rows the matcher scored
 select width_bucket(match_score, 0, 100, 10) as bucket, count(*)
 from applications where match_score is not null group by 1 order by 1;
+-- Waiting in Ready to tailor
+select count(*) from applications where status = 'passed_filters';
 ```
 
 ## Known gaps and open questions
 
-1. **Skill-fit jobs scoring under 30.** Teja flagged (2026-11-08 00:48 IST) four
-   rows he wants to apply to: LSEG 27, FIS 22, Barclays 13 and 19. Open question: is the rubric
-   under-weighting skills against experience or domain words (mainframe,
-   security)? Rule: measure before changing the rubric; the floor stays 30.
-2. **No eval set yet.** `_shared/eval/gate.ts` is built to run the scorer against
-   hand-labelled cases, but `_shared/eval/fixtures/matcher-eval-set.json` still
-   holds 3 placeholder cases (`"placeholder": true`), and `ci.yml` does not run
-   the gate. So a prompt or weight change today has no regression check.
+1. **Skill-fit jobs scoring under 30.** Teja flagged (2026-11-08 00:48 IST) rows he wanted to apply to that
+   scored under 30. Open: is the rubric under-weighting skills against domain words? Measure before changing
+   the rubric; the floor stays 30.
+2. **No eval set yet.** `_shared/eval/fixtures/matcher-eval-set.json` still holds placeholder cases
+   (`"placeholder": true`), so a prompt or weight change has no regression check.
 3. **The floor is a code constant, not a setting.** No min-score column exists.
-   The code says it should become a per-user setting.
-4. **`matcher/freshness-queue.ts` is not used.** It sorts fresh jobs (<24h) first,
-   but `index.ts` orders by `created_at` ascending (oldest first). Nothing imports
-   it. Either wire it in or delete it.
-5. **The master resume goes in as raw JSON** (`JSON.stringify(master)`). Fine for
-   now, but it costs tokens and includes fields that do not help scoring.
-6. **Scores are tied to a master version.** When the master changes, old scores
-   are stale. The re-run path sends rows back to `passed_filters` by hand
-   (commit `87fff82`, then `postscreen-drain.yml`); nothing re-scores on its own.
+4. **`matcher/freshness-queue.ts` is dead code.** It sorts fresh jobs (<24h) first, but nothing imports it;
+   the queue is oldest first. Delete it or wire it in.
+5. **The master resume goes in as raw JSON** (`JSON.stringify(master)`): costs tokens on fields that do not help scoring.
+6. **Scores are tied to a master version.** When the master changes, old scores are stale. The re-run path sends
+   rows back to `passed_filters` by hand (human edges `awaiting_approval|approved -> passed_filters`, migration
+   `20261101173000`); nothing re-scores on its own.
 
 ## Related docs
 
+- [matcher](../../functions/matcher.md), [jd-refetch](../../functions/jd-refetch.md), [job-link-intake](../../functions/job-link-intake.md)
+- [Screening](screening.md), [screener](../../functions/screener.md), [Job discovery](job-discovery.md)
+- [Robots gate](../../robots/robots-gate.md)
 - [Pipeline end to end](../../architecture/pipeline-end-to-end.md)
 - [Schema and status graph](../../db/schema-and-status-graph.md)
-- [Edge functions](../../functions/README.md)
-- [Web app](../../features/web-app.md)
 - [CI and workflows](../../ops/ci-and-workflows.md)
 - [Rubric source: harvest plan §P3](../../harvest/2026-09-16-ai-job-search-harvest-plan.md)
-- [Screener notes](../../screener/)
+
+## Edge cases and failure modes
+
+Product summary; the per-function tables with every line citation are in [matcher](../../functions/matcher.md),
+[jd-refetch](../../functions/jd-refetch.md) and [job-link-intake](../../functions/job-link-intake.md). Lines are on `515985a1`.
+
+| Case | What Teja sees | Where |
+|---|---|---|
+| Job has no description or title | row goes to Failed before any Gemini call | `supabase/functions/matcher/fail-exit.ts:60`, `:163` |
+| No-description scouted job | jd-refetch reads the JD on its cron; dead posting = Failed (`posting_closed`); unreadable = stays in Ready to tailor | `supabase/functions/jd-refetch/handler.ts:188` |
+| Gemini rate limit (429) or overload (5xx) | row stays in Ready to tailor for the next run; run reason `rate_limited` | `supabase/functions/matcher/index.ts:442-446`, `supabase/functions/matcher/run-reason.ts:37` |
+| Gemini key rejected (403) | that key is rested; the next key is tried | `supabase/functions/_shared/gemini/client.ts:566` |
+| Gemini gives garbage twice | Failed (`unreadable_score` / `gemini_returned_no_text`); once = retried | `supabase/functions/matcher/fail-exit.ts:270` |
+| Run hits the 150 s limit | unfinished rows wait for the next run; never half-written | `supabase/functions/matcher/index.ts:496-498` |
+| Settings unreadable | run stops before scoring; nothing passes ungated | `supabase/functions/matcher/index.ts:331` |
+| Two runs on the same row | only one score and one move land | `supabase/functions/matcher/write-score.ts:57`, `:109` |
+| Same link pasted twice | one job, one application; no re-run once in the approval queue | `supabase/functions/job-link-intake/index.ts:120`, `supabase/functions/job-link-intake/handler.ts:601` |
+| Pasted page needs a login or is blocked | "Could not read that page" (`needs_text`) | `supabase/functions/job-link-intake/handler.ts:359` |

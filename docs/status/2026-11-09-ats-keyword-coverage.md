@@ -1,6 +1,9 @@
 # `applications.ats_keyword_coverage`: where it came from, and a drop draft (2026-11-09)
 
-**Status: awaiting Teja's ruling. Nothing applied, nothing dropped.**
+> **Status 2026-12-03:** Ruled and applied. Teja approved (2026-11-09 17:02); migration
+> `20261109120000` dropped the column (its header cites this doc as evidence). The line below is the original status.
+
+**Status (2026-11-09, original): awaiting Teja's ruling. Nothing applied, nothing dropped.**
 Asked in `docs/handoff/2026-11-08-1745-pending-tasks.md` (deleted 2026-11-21; `git show 3a86eada:docs/handoff/2026-11-08-1745-pending-tasks.md`) item 11: "0 of 35,945 rows filled, no
 reader or writer. Teja asked why it exists."
 
@@ -67,8 +70,8 @@ later by hand in Studio.
 
 - `packages/shared-types/src/tables.ts:581` (`ApplicationRow`) and `:668` (the union of
   agent-writable columns)
-- `supabase/functions/_shared/agent/port.ts:143` (`ApplicationPatch`; no agent sets it)
-- `supabase/functions/_shared/agent/fixtures.ts:51` (a `null` in a test fixture)
+- `_shared/agent/port.ts` line 143 at the time (`ApplicationPatch`; no agent sets it). File deleted in S44a (05585479).
+- `_shared/agent/fixtures.ts` line 51 at the time (a `null` in a test fixture). File deleted in S44a (05585479).
 
 No reference in `worker/`, `apps/web/src/` or any function's `index.ts`.
 

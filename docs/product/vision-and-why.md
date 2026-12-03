@@ -213,7 +213,7 @@ Design record: [docs/robots/2026-09-17-robots-gate-design.md](../robots/2026-09-
 
 ### 4.4 One email everywhere
 
-**Rule:** Teja ruled 2026-10-24 (13:08 IST): every resume and every application uses only `tejamallam00@gmail.com`.
+**Rule:** Teja ruled 2026-10-24 (13:08 IST): every resume and every application uses only `<portal-gmail>`.
 That is the app login and the Gmail inbox the email tracker watches.
 
 **Why:** a GitLab application failed on a CAPTCHA, and the security code went to a second inbox that the tracker did not

@@ -1,6 +1,6 @@
 # `applyy` docs index
 
-_Last verified against the tree: 2026-11-21 (3a86eada, plus the 2026-11-21 docs cleanup)._
+_Last verified against the tree: 2026-12-03 (origin/main 515985a1, plus the 2026-12-03 docs round: see `docs/handoff/2026-12-03-peer-2-docs.md`)._
 
 This page lists the docs under `docs/` and says whether each one is **living** or a **record**.
 
@@ -34,8 +34,12 @@ Regenerate the list of docs this page must cover:
 | [architecture/pipeline-end-to-end.md](architecture/pipeline-end-to-end.md) | Each status in graph order: who moves it, source file, trigger, gates; mermaid flowchart |
 | [architecture/agents.md](architecture/agents.md) | One section per agent: input and output status, code path, model, trigger, design reasons |
 | [db/schema-and-status-graph.md](db/schema-and-status-graph.md) | Schemas, tables, RLS, the status graph with allowed actors, guards, the agent key, RPC privileges |
-| [functions/README.md](functions/README.md) | One section per edge function in `supabase/functions/`: caller, statuses, secrets by name, deploy form |
-| [features/web-app.md](features/web-app.md) | The web app screen by screen: route, tables, RPCs, edge functions, key files, tests |
+| [functions/README.md](functions/README.md) | Index of edge functions (`ls supabase/functions/*/index.ts`): purpose, status edges, link to each `functions/<fn>.md` |
+| `functions/<fn>.md` | One doc per edge function: what it does, file:line, tables and edges, secrets by name, rulings, edge cases and failure modes |
+| [worker/README.md](worker/README.md) | One section per worker CLI (`ls worker/src/cli/*.ts`): how to run, env names, workflow, safety gates, edge cases |
+| [packages/README.md](packages/README.md) | One section per package in `packages/` |
+| [robots/robots-gate.md](robots/robots-gate.md) | The robots.txt gate as it runs now: board reads vs applier, Ashby 401, SmartRecruiters off, pasted links, the S16 last-good cache |
+| [features/web-app.md](features/web-app.md) | The web app screen by screen: route, tables, RPCs, edge functions, key files, edge cases, tests |
 | [ops/ci-and-workflows.md](ops/ci-and-workflows.md) | Every workflow in `.github/workflows/`: triggers, cron times, gates, caps, secret names; how to read CI green |
 | [../packages/shared-types/SCHEMA_CONTRACT.md](../packages/shared-types/SCHEMA_CONTRACT.md) | Column-level DB contract and the Row-type parity test |
 
@@ -91,12 +95,8 @@ Regenerate the list of docs this page must cover:
 | Doc | What it covers |
 |---|---|
 | [stack/README.md](stack/README.md) | Index of the stack set and the commands that regenerate its numbers |
-| [stack/2026-11-05-overview.md](stack/2026-11-05-overview.md) | Stack overview (living despite the date in its name) |
 | [stack/2026-11-05-languages-loc-files.md](stack/2026-11-05-languages-loc-files.md) | Languages, lines of code, file counts (`node scripts/repo-stats.mjs`) |
 | [stack/2026-11-05-frameworks-dependencies.md](stack/2026-11-05-frameworks-dependencies.md) | Frameworks, runtimes and dependencies |
-| [stack/2026-11-05-services-agents-modules.md](stack/2026-11-05-services-agents-modules.md) | Services, agents and modules |
-| [stack/2026-11-05-integrations-apis-ci.md](stack/2026-11-05-integrations-apis-ci.md) | Third-party integrations, APIs, CI/CD |
-| [stack/2026-11-05-database.md](stack/2026-11-05-database.md) | Database layer |
 
 ### Verification and conventions
 
@@ -156,21 +156,17 @@ Kept only while something still cites them, or while they hold tasks awaiting Te
 | [harvest/2026-09-16-ai-job-search-inventory.md](harvest/2026-09-16-ai-job-search-inventory.md) | the harvest plan |
 | [harvest/briefs/brief-4-robots-gate.md](harvest/briefs/brief-4-robots-gate.md) | the robots gate design (its §6 "Defects in brief-4") |
 | [watchlist/2026-09-17-board-token-verification.md](watchlist/2026-09-17-board-token-verification.md) | `supabase/snippets` seed |
-| [security/2026-10-05-audit-remeasure.md](security/2026-10-05-audit-remeasure.md) | the 2026-11-05 vulnerability re-measure (a never-edited record) |
 | [architecture/graph-engineering.md](architecture/graph-engineering.md) | `apps/web/src/features/health/HealthPage.tsx`, `SYSTEM_ARCHITECTURE.md` (teaching record; agent facts are in `agents.md`) |
 
-### Holds open tasks (awaiting Teja's ruling, 2026-11-21 cleanup)
+### Holds open tasks (awaiting Teja's ruling)
 
-Each task is listed in `docs/handoff/2026-11-21-peer-2-docs.md` under "For Teja's approval". Once Teja rules, the task moves to the pending list (or is dropped) and the record is deleted.
+Each task is listed in `docs/handoff/2026-11-21-peer-2-docs.md` §4, re-checked in `docs/handoff/2026-12-03-peer-2-docs.md`. Once Teja rules, the task moves to the pending list (or is dropped) and the record is deleted.
 
 | Doc | Open task(s) |
 |---|---|
-| [status/2026-11-09-mumbai-move-plan.md](status/2026-11-09-mumbai-move-plan.md) | Supabase region move Sydney to Mumbai (deferred by Teja) |
 | [status/2026-11-09-wiring-audit-recheck.md](status/2026-11-09-wiring-audit-recheck.md) | W37 deploy ledger; W23 housekeeping |
-| [status/2026-11-09-failed-rows.md](status/2026-11-09-failed-rows.md) | cited by the 2026-11-09 pending list below |
 | [security/2026-11-05-vulnerability-remeasure.md](security/2026-11-05-vulnerability-remeasure.md) | #4 leaked-password protection, #6 Deno dependency audit (also cited by `ci.yml`, so it stays) |
 | [ops/2026-11-05-self-hosted-runner.md](ops/2026-11-05-self-hosted-runner.md) | Self-hosted runner for live submits: carry or retire |
-| [harvest/2026-09-16-ai-job-search-harvest-plan.md](harvest/2026-09-16-ai-job-search-harvest-plan.md), [harvest/briefs/brief-3-job-scoring-and-salary-gate.md](harvest/briefs/brief-3-job-scoring-and-salary-gate.md), [harvest/briefs/brief-5-resume-node-selection.md](harvest/briefs/brief-5-resume-node-selection.md) | Salary gate has no caller; brief-5's four auditor rules unbuilt |
-| [screener/2026-09-17-screener-wiring.md](screener/2026-09-17-screener-wiring.md) | Nothing writes `requires_advanced_degree`, so `degree_mismatch` never fires |
+| [harvest/2026-09-16-ai-job-search-harvest-plan.md](harvest/2026-09-16-ai-job-search-harvest-plan.md), [harvest/briefs/brief-5-resume-node-selection.md](harvest/briefs/brief-5-resume-node-selection.md) | brief-5's four anti-fabrication rules B.1-B.4 unbuilt (the salary gate is wired since 515985a1) |
 | [ui/audit-accessibility.md](ui/audit-accessibility.md), [ui/audit-color-and-theming.md](ui/audit-color-and-theming.md), [ui/audit-copy-and-ux.md](ui/audit-copy-and-ux.md), [ui/audit-layout-and-typography.md](ui/audit-layout-and-typography.md) | Open findings listed in [ui/README.md](ui/README.md) |
 | `docs/handoff/` 2026-11-09 to 2026-11-18 files still tracked | Watchlist boards, the 668 Workday revival, the email quoted-text parser, "ideally N+ years", Workday applier login, `loop.ts` deletion, the Ashby robots ruling, queue re-tailor, and more; some are kept only because the pending list or a 2026-11-21 file links them |

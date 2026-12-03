@@ -1,291 +1,170 @@
 # Answer bank and Settings
 
-_Written 2026-11-08 against 2a9ac31._ HEAD moved to `2936e8c` while this was written. That commit adds the
-"rebuild the kit after an answer is saved" step described below, so it is included here as committed code.
+_Written 2026-12-03 against `origin/main` `515985a1`. Every `path:LINE` below was read at that commit. Code lives
+in `apps/web/src/features/settings/` unless a path says otherwise._
 
 ## What it is
 
-The Settings area is the group of pages where Teja tells the system **who he is, what he wants, and what he
-allows**. Every agent reads these settings. No agent writes them, except where noted.
+The Settings area is the six Configuration pages where Teja tells the system **who he is, what he wants, and what
+he allows**. Agents read these settings; only Teja's browser writes them.
 
-There are six pages. Each is a route in `apps/web/src/App.tsx`, and all code lives in
-`apps/web/src/features/settings/`.
-
-| Route | Page file | What it controls | Table(s) it writes |
+| Route (`apps/web/src/App.tsx`) | Page file | Controls | Writes |
 |---|---|---|---|
-| `/search-preferences` | `SearchPreferencesPage.tsx` | What to look for: titles, places, employment types, work-auth countries, remote policy. Also the pipeline controls (on/off switch, daily cap, apply-on-approve). | `search_preferences`, `system_settings` |
-| `/master-profile` | `MasterProfilePage.tsx` | The master resume as structured JSON. Every tailored resume is built from it. | `master_profiles` |
-| `/answer-bank` | `AnswerBankPage.tsx` | Answers to application-form questions. The worker fills forms only from these. | `answer_bank` (reads `unanswered_questions`) |
-| `/filters` | `FiltersPage.tsx` | The cheap code-only filter cascade that runs before any LLM call. | `filter_rules` |
-| `/watchlist` | `WatchlistPage.tsx` | Which company job boards the scouts poll. | `company_watchlist` |
-| `/blocklist` | `BlocklistPage.tsx` | Companies to never apply to. | `company_blocklist` |
+| `/search-preferences` (`:140`) | `SearchPreferencesPage.tsx` | What to look for, and the pipeline controls (kill switch, daily cap, apply-on-approve) | `search_preferences`, `system_settings` |
+| `/master-profile` (`:141`) | `MasterProfilePage.tsx` | The master resume as structured JSON | `master_profiles` (insert-only versions) |
+| `/answer-bank` (`:142`) | `AnswerBankPage.tsx` | Answers to application-form questions | `answer_bank` |
+| `/filters` (`:143`) | `FiltersPage.tsx` | The code-only filter cascade | `filter_rules` |
+| `/watchlist` (`:144`) | `WatchlistPage.tsx` | Which ATS boards the scouts poll | `company_watchlist` |
+| `/blocklist` (`:145`) | `BlocklistPage.tsx` | Companies never to apply to | `company_blocklist` |
 
-The **answer bank** is the most important page here. It is the only page that grows by itself over time, and
-it is the place where the "never invent an answer" rule is enforced.
+The rail lists them under "Configuration" (`apps/web/src/app/routes.ts:97-131`).
 
 ## Why it exists
 
-### The problem
+The last step of the pipeline is a bot filling a real form in Teja's name. A bot that guesses can lie. So **the
+system never invents an answer**: a required question with no stored answer parks the row at
+`blocked_needs_human`. The answer bank is where stored answers live, and the database, not the browser, decides
+whether a human wrote each one.
 
-The product goal is one human-approved pipeline that runs end to end for real (see
-[vision-and-why.md](../vision-and-why.md)). The last step is a bot that fills a real application form. Forms ask
-questions: notice period, expected salary, "are you located in India?", "do you need visa sponsorship?", gender,
-"why do you want to work here?".
+The other pages exist to cut cost and noise: cheap code filters run before any Gemini call, and the watchlist
+decides which boards are polled at all.
 
-A bot that guesses an answer can lie on a real application in Teja's name. So the system has a hard rule: **it
-never invents an answer.** If the bot meets a question it has no stored answer for, it stops and parks the row at
-`blocked_needs_human`. The answer bank is where those stored answers live.
+## Rulings that shape this area
 
-The other settings pages exist for a cost reason. Without them, every discovered job would go to Gemini. The
-Filters page header gives the example: 400 jobs a morning, about 40 survive plain-code filters, so 40 LLM calls
-instead of 400. That saving repeats on the tailor and the auditor too.
-
-### Rulings that shaped this area
-
-| Date | Ruling (from code headers and handoffs) | Where it lives now |
+| Date | Ruling (Teja) | Code |
 |---|---|---|
-| 2026-10-09 | Teja ruled that eligibility questions (location, sponsorship, employment restrictions) may be answered automatically, but **only from answers he saved himself**. | `answer_bank.attested_by_human` + trigger, migration `20261009160000_answer_bank_attested_by_human.sql` |
-| 2026-10-09 14:19 IST | Teja ruled that EEO questions (gender, race, Hispanic/Latino, veteran status) may be answered, but only from his own attested answers, never guessed and never defaulted to "Decline". | `EEO_TEMPLATES` in `worker/src/plan-fill.ts`; the EEO selects in `EligibilityAnswers.tsx` |
-| 2026-10-24 18:44 and 19:13 IST | Teja ruled: drop jobs that need US work authorization; allowed = "indian + remote + india visa free countrys". | `search_preferences.work_authorized_countries`, migration `20261024190000_search_preferences_work_authorized_countries.sql`; gate in `supabase/functions/_shared/screen/work-auth-gate.ts` |
-| 2026-10-24 | Opinions, preferences and acknowledgements (pronouns, onsite, relocation, "I understand this is in-person") are statements Teja signs, so they fill only from an attested bank row. | `OPINION_FRAGMENTS` in `worker/src/plan-fill.ts` |
-| 2026-11-04 18:26 IST | Teja reversed the 10-24 remote half: a remote job locked to another country ("Remote - US") is dropped; remote with no country lock is kept. | `search_preferences.remote_location_policy` (`unlocked_or_authorized` default, `any` = old behaviour), migration `20261104193000_remote_location_policy_and_experience_ceiling.sql` |
-| 2026-11-01, confirmed 2026-11-04 | Experience ceiling: a hard requirement above 1 year drops the job. | `EARLY_CAREER_MAX_YEARS = 1` in `filtersStore.ts` |
-| 2026-11-04 19:06 | No native browser dialogs. Deletes confirm inline. | `apps/web/src/app/InlineConfirm.tsx`, used by `AnswerBankPage.tsx` |
-| 2026-11-05 22:55 IST | Teja answers each blocking required form question **once**, on the Answer bank page. | `unanswered_questions` table (migration `20261105230000_unanswered_questions.sql`), `UnansweredQuestions.tsx` |
-| 2026-11-01 | SmartRecruiters boards are off (robots.txt ruling), so the watchlist never offers them. | `ADDABLE_ATS_PROVIDERS` in `companyCatalog.ts` |
-| 2026-11-07 22:55 | Rows the bot cannot apply to go to the Manual apply lane; his answers there grow the answer bank. | `apps/web/src/features/manual-apply/`, see [manual-apply-lane.md](manual-apply-lane.md) |
+| 2026-10-09 | Eligibility answers fill automatically only from answers he saved himself. | `answer_bank.attested_by_human` + trigger, `20261009160000_answer_bank_attested_by_human.sql` |
+| 2026-10-09 | The located-in-country and employment-restrictions questions carry a suggested default, "offered as a suggestion only" (values in code, not repeated here). | `answerBankStore.ts:185-186`, `:207-208` |
+| 2026-11-01, confirmed 2026-11-04 | "a hard requirement above 1 year drops the job" (experience ceiling). | `filtersStore.ts:22`, `EARLY_CAREER_MAX_YEARS = 1` `:26` |
+| 2026-11-01 | SmartRecruiters off (robots ruling); removed from the add list 2026-11-06. | `companyCatalog.ts:63-64`, `:78-79` |
+| 2026-11-04 | Remote policy: a remote job locked to another country drops (`unlocked_or_authorized`). | `SearchPreferencesPage.tsx:104-105`; `20261104193000_remote_location_policy_and_experience_ceiling.sql:52` |
+| 2026-11-01 / 2026-11-04 19:06 | No native browser dialogs; deletes confirm inline. | `AnswerBankPage.tsx:38-39`; `EligibilityAnswers.tsx:225-227` |
+| 2026-11-05 | Auto-apply ships off and locked; "Teja turns it on only after one proven live submit". | `SearchPreferencesPage.tsx:139-140`, `:965-966` |
+| 2026-11-05 22:55 IST | Each blocking required question is answered once, on the Answer bank page. | `UnansweredQuestions.tsx:2` |
+| 2026-11-10 11:31 IST | Remove the per-company weekly cap; job age: "dont ever skip even though they are 1 mon 2 mont old". | `filtersStore.ts:28-33`; `20261110120000_retire_job_age_and_company_cap.sql` |
+| 2026-11-21 15:34 | Master and resume edits land server-side, even with the tab closed (S9i). | `masterAdd.ts:1-2`, `masterStore.ts:1-2` |
+| 2026-11-23 | Spoken-languages gate. | `SearchPreferencesPage.tsx:96`; `20261123210000_search_preferences_spoken_languages.sql` |
+| 2026-11-23 22:51 (S25) | "Master's/PhD required" drops as `degree_mismatch`; "preferred" keeps. | screener: `supabase/functions/_shared/screen/degree-gate.ts:1-4` |
+| 2026-11-24 19:06 (S20) | Salary band read per YEAR from `search_preferences.min_salary` / `max_salary` / `salary_currency`; out of band drops; no salary stated passes. | screener: `supabase/functions/_shared/screen/salary-screen.ts:3-13` |
+| S18 | Postings closed to the user's graduation year drop (`grad_year_mismatch`), read from `search_preferences.graduation_year`. | `20261123220000_search_preferences_graduation_year.sql:22-26` |
+
+S18, S20 and S25 are screener work on `main` (`515985a1`); the function deploys are pending as of 2026-12-03.
 
 ## How it works
 
-### 1. The answer bank
+### 1. Answer bank (`/answer-bank`)
 
-#### The table
+The page hosts three parts (`AnswerBankPage.tsx:1-28`):
+- the bank table, where custom questions are added with `AddQuestionModal.tsx` and deleted with an inline confirm;
+- **Eligibility answers** (`EligibilityAnswers.tsx`): location, employment restrictions, primary language, open-source links, and EEO;
+- **Unanswered questions** (`UnansweredQuestions.tsx`): one card per required question the worker refused.
 
-`public.answer_bank` was created in `supabase/migrations/20260909234800_supporting_tables.sql`. One row per
-(user, `question_key`).
+**The one save path** is `saveBankAnswer` in `answerBankStore.ts`:
+- It upserts `answer_bank` on `user_id,question_key` (`:679-681`; constraint `answer_bank_user_question_key`, `20260909234800_supporting_tables.sql:405`).
+- The payload **never** sends `attested_by_human` (`:669-677`).
+- After a remote save lands, it calls `dispatch-apply` with `{kit_only: true}`, which rebuilds apply kits only and never runs the applier (`:700-713`).
+- Delete removes by `question_key`, with RLS scoping it to the user (`:734-737`). Only custom questions can be deleted (`AnswerBankPage.tsx:658`).
 
-| Column | Meaning |
-|---|---|
-| `question_key` | Normalised key, for example `notice_period_days`. The same question phrased differently on two ATSs hits one row. |
-| `question_text` | The label. Untrusted when it came from an ATS page; shown escaped. |
-| `answer_type` | `text`, `number`, `boolean`, `single_select`, `date`, `long_text`. |
-| `answer_value` | `jsonb`, so a number stays a number and a multi-select stays an array. |
-| `needs_human` | `true` = placeholder waiting for Teja. The worker refuses it. |
-| `times_used`, `last_used_at` | Evidence that answering once paid off many times. |
-| `attested_by_human` | `true` only when the last write came from Teja in the browser. Stamped by a trigger. |
-
-#### Who wrote this answer? (`attested_by_human`)
-
-The value of an answer is not enough. For eligibility, EEO and opinion questions, the worker must know **who**
-wrote it. The client cannot claim it: a `BEFORE INSERT OR UPDATE` trigger
-(`answer_bank_stamp_attestation`, function `applyy_internal.stamp_answer_attestation()`) overwrites whatever the
-client sent.
-
-The rule, from the migration:
+**Who wrote this answer.** The `BEFORE INSERT OR UPDATE` trigger `stamp_answer_attestation` overwrites the
+client's value (`20261009160000_answer_bank_attested_by_human.sql:55-74`):
 
 ```
 attested_by_human = (agent_key_state() = 'missing'  -- no x-applyy-agent-key header
-                     AND JWT role = 'authenticated') -- a signed-in user, not SQL editor or service_role
+                     AND JWT role = 'authenticated') -- a signed-in user
 ```
 
-| Writer | Agent-key header | Result |
+A worker or edge function (which sends the key), the SQL editor, the MCP and the CLI all write `false`. The
+stamp is recomputed on every write. The web reads only a literal `true` as attested; its states are
+`attested | unattested | unsaved` (`answerBankStore.ts:362-370`). Labels: "Saved by you" / "Needs your save"
+(`EligibilityAnswers.tsx:68-70`).
+
+**Eligibility keys are a verbatim contract with the worker** (`answerBankStore.ts:166-172`; `ELIGIBILITY_KEYS`
+`:266`, `EEO_QUESTIONS` `:318`). Suggestions only prefill a draft; only a Save click writes
+(`EligibilityAnswers.tsx:9-12`). Suggestions read the master read-only (`:131-135`).
+
+**Unanswered questions** reads `unanswered_questions` and `applications` (`UnansweredQuestions.tsx:243`, `:254`)
+and never writes `unanswered_questions` (`:7`). Save is offered only when the worker's real `planFill`
+(imported from `worker/src/plan-fill.ts`) would use the answer. Any other card is listed as "Needs a planner rule"
+(`unansweredQuestionsView.ts:23`, `:94-108`; `UnansweredQuestions.tsx:6-9`).
+
+### 2. Search preferences (`/search-preferences`)
+
+- **Reads:** `system_settings` (only `system_enabled`, `max_applications_per_day`, `auto_apply_on_approve`; `:159-163`) and `search_preferences` (`:192-195`).
+- **Writes:** upserts of both tables on `user_id` (`:404-406`, `:429-437`).
+- **Kill switch:** starts false, like the column default (`:132-134`).
+- **Daily cap:** defaults to 35. "No daily limit" saves `NULL` (`:135-138`, `:947-963`).
+- **Apply automatically when I approve:** starts off and locked (`:139-140`, `:969-975`). The column comes from `20261105140000_auto_apply_on_approve.sql:22`.
+- **Remote policy:** a closed select of `unlocked_or_authorized` (default) or `any`. A loaded value is accepted only if it is one of those two literals (`:686-704`, `:226`).
+- **Work-auth countries, spoken languages:** an empty box saves `null`, which turns the gate off (`:92-99`, `:363-368`). The spoken-languages control stays locked until a read proves the column exists (`:100-103`, `:653-655`). The list Teja ruled on 2026-11-23 is not hard-coded in the web; the live row holds it.
+- **Salary:** Min / Max / Currency, with currency defaulting to INR (`:129`, `:764-797`). The screener reads these as the per-year band (`salary-screen.ts:13`).
+- **Graduation year:** not editable in the web (no `graduation_year` in `apps/web/src`). It is seeded from the master's latest education end year (`20261123220000…sql:25-26`).
+- **Remote feeds:** the page opens the DiscoveryModal note "scouted daily at 07:00 IST"; there is no on-demand remote scan (`:1012-1013`, `:1030-1031`).
+
+### 3. Filters (`/filters`)
+
+- A live editor for `filter_rules`: read at `:235-236`, upsert on `user_id,rule_type` at `:338-339`. localStorage holds a cache (`filtersStore.ts:155-185`).
+- Rules: experience ceiling, title blocklist, location allowlist, employment type, already applied, company blocklist, degree mismatch. The "Early Career SDE" preset is at `FiltersPage.tsx:214-226`.
+- The retired types `staleness` and `per_company_weekly_cap` are kept out of load, save and render (`filtersStore.ts:33-39`; `FiltersPage.tsx:117-120`).
+- The experience ceiling is enforced (no "Not enforced" note, `FiltersPage.tsx:61-64`). `degree_mismatch` still shows "Not enforced" (`:109-110`); see Known gaps.
+
+### 4. Master profile (`/master-profile`)
+
+- **What it is:** the resume as structured JSON. Each change inserts version N+1; old versions never change (`MasterProfilePage.tsx:1-10`).
+- **Ways in:** a PDF upload parsed **in the browser** and never uploaded (`apps/web/src/features/profile/pdfExtractor.ts:7-9`), a JSON paste, or the "+ Add" builder (`:320`).
+- **Upload review:** `MasterUploadReview.tsx` shows the diff, and Accept needs every risky row acknowledged.
+- **Store:** `supabase/functions/_shared/resume-edit/master-store.ts`, latest read at `:263-268` and insert at `:331-335`, re-exported by `masterStore.ts:5`.
+
+### 5. Watchlist and Blocklist
+
+- **Watchlist (`company_watchlist`):**
+  - Rows are read by company name, inserted (manual or suggestion), toggled and deleted (`WatchlistPage.tsx:110-113`, `:157-163`, `:218-224`, `:253-256`, `:268-271`).
+  - Providers: `greenhouse`, `lever`, `ashby`, `workday`, `icims` (`companyCatalog.ts:65-82`). SmartRecruiters is excluded by the robots ruling; workable is excluded because its adapter is not registered (`:60`).
+  - "Scan Watchlist Boards Now" calls `scout-ats` (`apps/web/src/data/discoveryService.ts:262`).
+- **Blocklist (`company_blocklist`):** read newest first, insert, delete by id (`BlocklistPage.tsx:47-50`, `:84-91`, `:117-120`).
+
+## Edge cases and failure modes
+
+| Case | What happens | Code |
 |---|---|---|
-| Teja saving on the Answer bank page or a Manual apply card | none | `true` |
-| Worker or edge function | valid key | `false` |
-| A stale or forged key | invalid key | `false` (fail-closed) |
-| SQL editor, MCP, `supabase db query`, service_role | none, but no `authenticated` JWT | `false` |
+| Answer bank read fails | Every write is blocked, local included | `answerBankStore.ts:501`, `:510`, `:646`, `:725`; `storeReadErrorBlocksSave.test.ts` |
+| Filters read fails | Saves blocked | `storeReadErrorBlocksSave.test.ts` |
+| `system_settings` read fails | Its controls stay locked; the search half still saves | `SearchPreferencesPage.tsx:141-144`, `:415-424` |
+| `search_preferences` read fails | Save blocked | `SearchPreferencesPage.tsx:206-207` |
+| `spoken_languages` column missing (PGRST204 risk) | Control stays locked | `SearchPreferencesPage.tsx:100-103` |
+| Unknown `remote_location_policy` value loaded | Not accepted; the default stays | `SearchPreferencesPage.tsx:226` |
+| A machine writes an answer row | Trigger stamps `attested_by_human = false`; the worker will not use it | `20261009160000…sql:66-70` |
+| Attested flag is `null`, missing or `"true"` | Read as not attested | `answerBankStore.ts:364-370` |
+| Kit rebuild dispatch fails after a save | Result `failed`; the saved answer stands | `answerBankStore.ts:698`, `:713` |
+| Delete a custom question, double click | Inline confirm runs the delete at most once | `AnswerBankPage.tsx:677-723`; `apps/web/src/app/InlineConfirm.tsx:14-15` |
+| Duplicate watchlist board (23505) | "Board token … is already registered under …" | `WatchlistPage.tsx:167`, `:227-228` |
+| Duplicate blocklist company (23505) | "… is already on your blocklist." | `BlocklistPage.tsx:94-95` |
+| Watchlist Remove / Blocklist Unblock | Deletes at once, **no confirm** (audit C4) | `WatchlistPage.tsx:480-486`; `BlocklistPage.tsx:245-251` |
+| Watchlist scan returns an empty 2xx body | A message, not a throw | `watchlistScanEmptyBody.test.ts` |
+| No Supabase client | Each page shows it and writes nothing | `WatchlistPage.tsx:135`; `BlocklistPage.tsx:73` |
+| Unchanged master re-upload (23505) | Shown as "already stored", not as an error | `MasterUploadReview.tsx:1-46`; `masterStore.test.ts` |
+| Non-numeric salary | Prevented by `type="number"` inputs; an empty box saves `null` | `SearchPreferencesPage.tsx:359-360`, `:771-772` |
 
-The stamp is recomputed on **every** write. If a machine ever updates a row (even just `times_used`), the row
-loses its attestation and the worker refuses it. The failure is visible, not silent. Re-saving in the browser
-restores it. Migration `20261102210000_agent_key_fail_closed.sql` changed the empty-key-table behaviour for
-agents, and its header says `stamp_answer_attestation()` is unaffected: it marks a row human only on `missing`.
+## How to check it live
 
-Example: on 2026-11-07, 15 India answers were inserted by CLI at 22:20, so they are
-`attested_by_human = false`. Since 2026-11-10 (`1a2393ad`) the bot fills nothing from such a row: `plan-fill.ts`
-counts a machine-written row as no row at all. Teja can stamp them by saving each one once in the browser.
+- `select attested_by_human, count(*) from answer_bank group by 1`
+- `select reason, count(*) from unanswered_questions group by 1`
+- `select work_authorized_countries, remote_location_policy, spoken_languages, min_salary, max_salary, salary_currency, graduation_year from search_preferences`
+- `select system_enabled, max_applications_per_day, auto_apply_on_approve from system_settings`
+- Web tests: `cd apps/web && node --test "test/answerBank*.test.ts" "test/eligibilityAnswers.test.ts" "test/searchPreferences*.test.ts" "test/filters*.test.ts" "test/master*.test.ts"`
 
-#### How the worker uses the bank
+## Known gaps
 
-`worker/src/plan-fill.ts` decides each form field in this order (see the header comments there):
-
-1. **Never-automatic questions** (`NEVER_FRAGMENTS`, `NEVER_TOKENS`): date of birth, age, criminal history,
-   background checks, salary history, consent, "I certify". No stored answer can reach them. Teja only.
-2. **EEO** (`EEO_FRAGMENTS`): answered only through one of the four `EEO_TEMPLATES` keys (`eeo_gender`,
-   `eeo_hispanic_latino`, `eeo_race`, `eeo_veteran_status`) from an attested row. Optional EEO fields with no
-   answer are left blank.
-3. **Eligibility** (`ELIGIBILITY_FRAGMENTS`): location, sponsorship, visa, work authorisation, non-compete,
-   former employment. Answered only through anchored templates from an attested row. Anything else in this
-   territory goes to Teja.
-4. **Opinions** (`OPINION_FRAGMENTS`): pronouns, onsite, hybrid, relocation. Only from an attested row keyed to
-   that label.
-5. **Everything else**: a plain bank lookup by normalised key, then the master profile.
-
-`attestedRow()` in `plan-fill.ts` returns `awaiting_human_answer` for a `needs_human` row, and refuses any
-`attested_by_human` value that is not exactly boolean `true` (so `null`, missing or `"true"` all refuse).
-
-When the planner refuses a **required** field, the row parks at `blocked_needs_human`, and the worker records the
-question through the RPC `record_unanswered_questions` (`worker/src/supabase-gateway.ts`).
-
-#### The page: three sections
-
-`AnswerBankPage.tsx` shows three things, all sharing one loaded bank:
-
-1. **Unanswered questions** (`UnansweredQuestions.tsx`, logic in `unansweredQuestionsView.ts`). One card per
-   question key from `public.unanswered_questions`. The same question on ten forms is one card that says "blocks
-   10 applications". Only applications still in an open status are counted (`OPEN_STATUSES`). Keys already in
-   the bank are hidden. Cards are grouped:
-   - `fact`: reusable facts (education, notice period, years of experience).
-   - `attest`: statements only Teja may make (acknowledgements, in-person events).
-   - `essay`: per-company free text.
-   - `rule`: no saved answer can clear it. Shown with no input at all.
-
-   To decide "can a saved answer clear this?", the page runs the **real** worker `planFill`, imported by relative
-   path (`../../../../../worker/src/plan-fill.ts`), with one hypothetical attested answer. So the page cannot
-   drift from the worker. The table is a report only: the planner never reads it.
-2. **Eligibility answers** (`EligibilityAnswers.tsx`). The keys in `ELIGIBILITY_KEYS`
-   (`answerBankStore.ts`): `located_in_country`, `visa_sponsorship_required`, `employment_restrictions`, and the
-   two GitLab free-text questions (primary language, open-source links). Plus the four EEO selects with their
-   exact option strings (`EEO_QUESTIONS`). Each field shows its attestation state: "Not saved yet" (no row),
-   "Saved, not attested" (`false`), or attested. Suggestions (from his rulings and the master profile) only
-   **prefill a draft**. Nothing saves without a click, because an auto-save would stamp a machine's guess as his
-   answer.
-3. **The main table**: every other answer, filterable by category (`compensation`, `auth`, `eeo`, `written`,
-   `general`, plus "needs attention"). Custom questions are added with `AddQuestionModal.tsx`. Deleting a custom
-   question asks for an inline confirm. The table hides the `eeo_*` keys and the legacy `gender` and
-   `disability_status` seeds (`TABLE_HIDDEN_KEYS` in `answerBankView.ts`): the worker never reads the legacy
-   ones, and their option text does not match Greenhouse.
-
-#### The one save path
-
-Every answer on the page, and on Manual apply cards, saves through `saveBankAnswer()` in `answerBankStore.ts`:
-
-```mermaid
-flowchart LR
-  A[Teja clicks Save] --> B{last read failed?}
-  B -- yes --> X[refuse: no write at all]
-  B -- no --> C[write localStorage cache]
-  C --> D[upsert answer_bank<br/>onConflict user_id,question_key<br/>needs_human=false]
-  D --> E[DB trigger stamps<br/>attested_by_human=true]
-  D --> F[invokeEdge dispatch-apply<br/>body kit_only: true]
-  F --> G[apply-kit.yml rebuilds<br/>Manual apply kits]
-```
-
-- The payload never carries `attested_by_human` or an agent key. The trigger decides.
-- If the last bank read failed, the save is refused before any write. A failed read must not look like an
-  empty bank.
-- After a remote write lands, the store asks `dispatch-apply` for a kit-only sweep (added in `2936e8c`,
-  2026-11-08). That dispatches `apply-kit.yml` only, never the applier. It never fails the save; the result
-  comes back as `kitRefresh: 'requested' | 'failed'`. Before this, a Manual apply card kept saying "needs your
-  answer" until the next applier run or the daily cron.
-
-### 2. Search preferences and work authorisation
-
-`SearchPreferencesPage.tsx` and `FiltersPage.tsx` are two halves of one decision. Search preferences say **what
-to look for**. Filters say **what to throw away**. They are separate so it is clear which controls cost money:
-search terms drive how many jobs arrive; filters drive how many reach Gemini.
-
-**Work-auth countries.** `search_preferences.work_authorized_countries` (a `text[]` of English country names) is
-read by the screener's stage-0b gate, `supabase/functions/_shared/screen/work-auth-gate.ts`. In plain words:
-
-- On-site or hybrid job located only outside the list: **dropped**.
-- Remote job with no country lock: **kept**.
-- Remote job locked to a country outside the list ("Remote - US"): **dropped** under the default policy
-  `unlocked_or_authorized`. Under `any` it is kept.
-- Unclear location ("In-Office", "2 Locations"), missing location, or a place the gate does not recognise:
-  **kept**, unless the JD's own "Location:" line names only places outside the list.
-
-`null` or an empty list means "never set": the gate passes everything. A missing answer must never become
-"authorised nowhere" (CLAUDE.md section 6). The page sends `null`, not `[]`, when the box is empty.
-
-**Pipeline controls.** The same page writes three columns of `system_settings`:
-
-| Column | Meaning |
-|---|---|
-| `system_enabled` | The on/off switch every agent checks first. Default off. |
-| `max_applications_per_day` | Daily cap. `NULL` = no cap (the worker reads it that way). |
-| `auto_apply_on_approve` | Read by `dispatch-apply`: submit right after Teja approves. Default off. |
-
-The page reads `system_settings` separately from `search_preferences`, so an outage in one is not mistaken for
-the other being empty.
-
-### 3. Filters
-
-`FiltersPage.tsx` is the live editor of `public.filter_rules`. Nothing in the cascade is hard-coded. The rule
-types are the enum `public.filter_rule_type` (`supabase/migrations/20260909234500_enums.sql`):
-`experience_ceiling`, `title_blocklist`, `location_allowlist`, `employment_type`, `already_applied`,
-`company_blocklist`, `staleness`, `degree_mismatch`, `per_company_weekly_cap`. Two are retired (2026-11-10,
-`8ba2b06a`, Teja: never drop a job for its age or a per-company count): `staleness` and `per_company_weekly_cap`
-stay in the enum, because Postgres cannot drop an enum value, but `RETIRED_FILTER_RULE_TYPES` in
-`filtersStore.ts` keeps them out of load, save and the Filters page. Rules run cheapest first and stop
-at the first drop. `filtersStore.ts` holds the built-in defaults and the "Early Career SDE" preset; both use
-`EARLY_CAREER_MAX_YEARS = 1`, the same value the live rule has. Before 2026-11-04 the preset wrote 2, so one
-click would have let every "2+ years" job back in.
-
-The work-auth gate is **not** a filter rule. It is a `search_preferences` column on purpose: a new enum value
-needs `ALTER TYPE ... ADD VALUE`, an enum-parity edit in `packages/shared-types`, and a cascade change.
-
-### 4. Master profile
-
-`MasterProfilePage.tsx` shows the master resume as structured JSON. The tailor can only select and reword nodes
-from it; an id that is not there fails the whole tailoring. Intake is a PDF upload (parsed in the browser,
-`pdfExtractor.ts`, `masterIngest.ts`) reviewed against the stored profile (`masterReview.ts`,
-`MasterUploadReview.tsx`), or a pasted JSON. Each section also has an Add button (`masterAdd.ts`).
-
-Editing creates version N+1; old versions never change. Applications store the version they came from. A
-re-upload of an unchanged profile hits a unique content hash
-(`20260910212600_enforce_master_profile_content_hash.sql`); `masterStore.ts` reports that as "already stored",
-not as an error, so the page does not cry wolf.
-
-### 5. Watchlist and blocklist
-
-- `WatchlistPage.tsx` edits `company_watchlist`: one row per company board on one ATS, identified by its board
-  token. The scouts poll only these boards, so this list **is** the funnel. The page shows `last_polled_at`,
-  `last_poll_job_count` and `consecutive_failures`, because a stale token returns zero jobs, not an error.
-  `CompanySuggestionsModal.tsx` and `companyCatalog.ts` offer a curated catalog; SmartRecruiters is never offered.
-- `BlocklistPage.tsx` edits `company_blocklist` with a reason (`consultancy`, `mlm`, `ghosted`,
-  `rejected_recently`, `personal_choice`, `other`). The screener's `company_blocklist` rule reads it.
-
-## Rules and guardrails
-
-- **Never invent an answer.** No stored answer means park at `blocked_needs_human`, never guess.
-- **Provenance is decided by the database, not the client.** Only the trigger sets `attested_by_human`.
-- **Agents cannot attest.** A CLI, MCP or agent write stays `false`. On 2026-11-08 the classifier blocked an
-  agent attempt to attest; the handoff says never route around it.
-- **Suggestions prefill; only a click saves.**
-- **Some questions are Teja-only forever** (`NEVER_FRAGMENTS`), whatever the bank holds.
-- **Fail-open on missing location data, fail-closed on provenance.** The work-auth gate keeps a job when data is
-  missing. The attestation check refuses anything that is not exactly `true`.
-- **A failed read blocks writes** on the Answer bank and Filters pages, so an outage is not saved over.
-- **No native dialogs.** Deletes use `InlineConfirm`.
-- Live counts change. Regenerate them, never quote them:
-  - `select attested_by_human, count(*) from answer_bank group by 1`
-  - `select reason, count(*) from unanswered_questions group by 1`
-  - `select work_authorized_countries, remote_location_policy from search_preferences`
-
-## Known gaps and open questions
-
-- **JWT without the key reads as human.** Any holder of Teja's JWT who omits the agent-key header is stamped
-  human (CLAUDE.md section 7). The migration names the worker assist path with `APPLYY_AGENT_KEY` unset as the
-  known case.
-- **Usage counters drop attestation.** If a machine ever writes `times_used`, the row loses `attested_by_human`.
-  No code does this today (recon 2026-10-09).
-- **`rule` cards cannot be answered.** They need a new planner template or checkbox support in the worker.
-- **react-select options are not captured** (`unansweredQuestionsView.ts`), so most dropdown cards fall back to a
-  text input, and a typed answer may not match the form's option text.
-- **Legacy `gender` and `disability_status` seeds** are hidden but still in the seed list and the DB.
-  `disability_status` has no `eeo_*` replacement yet.
-- **`degree_mismatch`** exists as a rule type but is not produced yet (memory: experience-level screening).
-- **Locked-remote ruling still open** for some cases (memory: work-auth leaks 2026-11-04).
-- **Is the kit-rebuild call live?** `2936e8c` is committed. Whether `dispatch-apply` with `kit_only` is deployed
-  needs a check before relying on it (the handoff says deploy it right after the push).
+- **`degree_mismatch` "Not enforced" note** (`FiltersPage.tsx:109-110`). Since `515985a1` the screener's degree
+  gate drops on its own, with no user input (`degree-gate.ts`). The note describes only the `filter_rules` rule and
+  now reads as if no degree screening exists.
+- **Salary labels name no period.** "Min Salary (Floor)" / "Max Salary (Ceiling)" (`SearchPreferencesPage.tsx:770-790`).
+  The screener reads them as per year (`salary-screen.ts:13`).
+- **Graduation year has no web control.** It can be changed only in the database.
+- **JWT without the key reads as human** (repo `CLAUDE.md` §7).
+- **Stale comment:** `AnswerBankPage.tsx:659` cites `answerBankDeleteConfirm.test.ts`, which does not exist. The
+  coverage is in `inlineConfirm.test.ts`.
 
 ## Related docs
 
-- [Pipeline end to end](../../architecture/pipeline-end-to-end.md)
-- [DB schema and status graph](../../db/schema-and-status-graph.md)
-- [Edge functions](../../functions/README.md)
-- [Web app](../../features/web-app.md)
-- [CI and workflows](../../ops/ci-and-workflows.md)
-- [Screening](screening.md), [Job discovery](job-discovery.md), [Manual apply lane](manual-apply-lane.md), [Auto apply](auto-apply.md)
-- [User journey](../user-journey.md), [Vision and why](../vision-and-why.md)
-- Settings theming: [docs/ui/theming-convention.md](../../ui/theming-convention.md)
+[Web app](../../features/web-app.md) · [Screening](screening.md) · [Job discovery](job-discovery.md) ·
+[Manual apply lane](manual-apply-lane.md) · [Auto apply](auto-apply.md) · [Theming](../../ui/theming-convention.md)

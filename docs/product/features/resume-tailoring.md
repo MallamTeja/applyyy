@@ -1,419 +1,241 @@
-# Resume tailoring: master, tailor, validator, auditor, one page
+# Resume tailoring: master, tailor, validator, auditor, chat edits, one page, PDF gate
 
-_Written 2026-11-08 against 2a9ac31._
+_Rewritten 2026-12-03 against origin/main `515985a1`. Code wins over this page._
 
-This page explains how applyyy turns Teja's one master resume into a resume for one job.
-It covers the master profile and its versions, the `tailor` edge function, the validator,
-the `auditor` edge function, the one-page rule, the shared HTML template, and the
-truthfulness rules (attested skills and bullets).
+This page is the feature view: how Teja's one master resume becomes a resume for one job, and what stops it
+from saying anything untrue. The per-function detail (entry points, every check, edge cases, live checks) lives in:
 
-Code wins over this page. Every section names the file to read and, where a number
-matters, the command that gives the current value.
+| Function | Doc |
+|---|---|
+| `tailor` | [../../functions/tailor.md](../../functions/tailor.md) |
+| `auditor` | [../../functions/auditor.md](../../functions/auditor.md) |
+| `resume-assist` (AI resume chat) | [../../functions/resume-assist.md](../../functions/resume-assist.md) |
+| `cover-letter`, `skill-gap`, `interview-prep` | [cover-letter](../../functions/cover-letter.md), [skill-gap](../../functions/skill-gap.md), [interview-prep](../../functions/interview-prep.md) |
+| Gemini model selection, fallback, keys | [../../technical/ai-and-llm.md](../../technical/ai-and-llm.md) |
 
 ---
 
 ## 1. What it is
 
-For each job that passes screening and scoring, the system writes a resume made only of
-things that are already in Teja's master resume. The AI (Gemini) may choose, reorder and
-reword. It may not add a fact.
+For each job that passes screening and scoring, the system writes a resume made only of things already in Teja's
+master resume. Gemini may choose, reorder and reword. It may not add a fact.
 
 | Part | What it does | Where |
 |---|---|---|
-| Master profile | Teja's full resume as structured JSON. Every node (job, project, bullet, skill) has a stable id. Each change is a new, immutable version. | table `master_profiles`; web `apps/web/src/features/settings/` |
-| Tailor | Asks Gemini to pick and reword master nodes for one posting. Gemini answers with **refs** (node ids), not free text facts. | `supabase/functions/tailor/index.ts`, `supabase/functions/_shared/tailor/` |
-| Validator | Resolves every ref against the pinned master version. Refuses the whole resume if one ref lies. The only code that can build a `ResolvedResume`. | `supabase/functions/_shared/tailor/validator.ts` |
-| One-page fit | Shrinks typography first, then removes low-priority content down to fixed floors. Refuses if the floors do not fit. | `packages/resume-template/src/page-fit.ts`, `supabase/functions/_shared/tailor/page-trim.ts` |
-| Auditor | A second, independent check of the stored resume against the pinned master. Sets `audit_clean` or `audit_flagged`. | `supabase/functions/auditor/index.ts`, `supabase/functions/_shared/audit/` |
-| Template | One pure HTML renderer. The web preview, the web PDF download and the worker's submitted PDF all call it. | `packages/resume-template/src/render-resume-html.ts` |
-| Attest | From the approval page, Teja can vouch for a new skill or bullet. It goes into the master first (new version), then onto the resume. | `apps/web/src/features/approval/attestSkill.ts`, `attestBullet.ts` |
-
----
+| Master profile | Teja's full resume as structured JSON; every node has a stable id; each change is a new immutable version | table `master_profiles` |
+| Tailor | Gemini picks master nodes by **ref** for one posting; code shapes skills, applies content rules, sets a held-title headline | `supabase/functions/tailor/`, `supabase/functions/_shared/tailor/` |
+| Validator | Resolves every ref against the master version used; refuses the whole resume if one ref lies | `supabase/functions/_shared/tailor/validator.ts:636` |
+| One-page fit | Shrinks type first, then trims bullets down to fixed floors; refuses if the floors do not fit | `packages/resume-template/src/page-fit.ts`, `supabase/functions/_shared/tailor/page-trim.ts` |
+| Auditor | Independent second check against the **pinned** master; re-gates the job; `audit_clean` or `audit_flagged` | `supabase/functions/auditor/`, `supabase/functions/_shared/audit/` |
+| Resume chat | Teja types an edit; the server applies it, checks it, saves it, replies in plain words | `supabase/functions/resume-assist/`, `supabase/functions/_shared/resume-edit/` |
+| Template | One pure HTML renderer for preview, download and the submitted PDF | `packages/resume-template/src/render-resume-html.ts` |
+| PDF send gate | The worker refuses to send a PDF that is not one page, has no readable text, or holds banned text | `worker/src/render-resume-pdf.ts:79` |
 
 ## 2. Why it exists
 
-### The problem
+One generic resume scores badly in ATS keyword matching; writing one per job by hand is slow; an AI writing it
+invents things. Since submission is automatic after approval, an invented claim is worse than a generic resume.
 
-Applying to many jobs with one generic resume scores badly in ATS keyword matching.
-Writing a resume by hand per job is slow. Letting an AI write it is fast, but an AI
-invents things: a skill Teja does not have, a bigger number, a bullet moved to a
-different employer. A resume with an invented claim is worse than a generic one,
-because the system now submits it automatically after approval.
+**Design: make the lie unwritable, then also detect it.** A tailored skill is a bare `ref` with no text, so Gemini
+cannot type a new skill. A bullet must carry a ref to a master bullet, and its words are checked against that
+bullet. The validator (code, no AI cost) runs first; the auditor runs after it as defence in depth; the approval
+page re-runs the audit on an edited row before approving it (`apps/web/src/features/approval/approveCheck.ts:72`).
 
-### The hard constraint
+## 3. Teja's rulings that shape the resume
 
-`PROJECT_PLAN.md` hard constraint 2: "DON'T invent experience, projects, skills,
-technologies, metrics, companies, certifications, education, or qualifications."
-`PROJECT_PLAN.md` also calls the validator test that rejects invented skills "the most
-important test in the repo".
+Quotes come from code comments; the comment is the cited place.
 
-### The design decision: make the lie unwritable, then also detect it
-
-The validator header states the idea: "prefer designs where the wrong answer cannot be
-EXPRESSED over designs that DETECT the wrong answer."
-
-- A tailored skill is a bare `ref` with no text field. Gemini cannot type a new skill
-  name; it can only point to an existing master skill.
-- A tailored bullet must carry a `ref` to a master bullet. Its reworded text is then
-  checked word by word against that master bullet.
-- The validator runs first (pure code, no AI cost). The auditor runs after it as
-  defence in depth.
-
-### Rulings that shaped it (dates from code comments and handoffs)
-
-| Date | Ruling | Where it lives now |
+| Date | Ruling | Code |
 |---|---|---|
-| 2026-09-09 | `master_profiles` is versioned and immutable: an edit inserts version N+1. | `supabase/migrations/20260909234700_core_tables.sql` |
-| 2026-10-06 | `tailored_profile` is frozen outside review statuses, so an approved resume cannot change silently. | `supabase/migrations/20261006190000_freeze_tailored_profile_outside_review.sql` |
-| Teja ruled 2026-10-24 | One email on every resume: the `tejamallam00` Gmail address. The older address must never appear. | master v3 onward (memory `applyyy-one-email-tejamallam00`) |
-| Teja ruled 2026-11-01 | Master v8 content rulings (kept claims and links) are deliberate, not bugs. Later writes build on the newest version. | memory `applyyy-master-v8-rulings` |
-| Teja ruled 2026-11-05 | Re-check an edited row on Approve; hold for a second click. | `apps/web/src/features/approval/approveCheck.ts` |
-| Teja ruled 2026-11-07 (D1) | An invented skill ref is dropped and recorded, not fatal. Other invented refs still fail the row. | `tailorer.ts`, event key `skills_invented_dropped` |
-| Teja ruled 2026-11-07 (D2), **superseded** | Skills section: only job-relevant groups, ranked by how many of their master skills the posting names. Group counts and sizes were replaced on 2026-11-11 and again on 2026-11-12 (rows below). | `tailorer.ts` `shapeSkillGroups` |
-| Teja ruled 2026-11-10 12:14 IST | Every resume has an AI skills group of at least 5 AI skills (capped at the master's size), the most job-relevant first. Never page-trimmed, and an edit below 5 is refused. | `page-trim.ts` `PAGE_FIT_FLOORS.minAiSkills`, `content-rules.ts` (rule key `skills[AI]`) |
-| Teja ruled 2026-11-12 13:57 IST (`4b7e75a`) | At least 5 skill groups (at most 6). Each group prints as ONE full line: as many master skills as fit, at most 7, never wrapping. Order is posting-named first, then the model's picks, then master order. Two spellings of one skill take one seat. Only new tailorings follow this; the approval queue is not re-tailored. | `tailorer.ts` `shapeSkillGroups`, `SKILLS_MIN_GROUPS`, `SKILLS_MAX_GROUPS`, `SKILLS_PER_GROUP_CAP`, `skillTwinKey`; the width model is `packages/resume-template/src/page-fit.ts` `fillSkillLine` / `skillGroupFitsOneLine` |
-| Teja ruled 2026-11-12 (`ab56ce2`, line rule `4b7e75a`) | Resume chat: on a turn that adds a skill, the server tops up every group the owner's words name with that group's master skills (job-relevant first), up to one full line and at most 7. "all" lifts both limits. | `supabase/functions/resume-assist/assist.ts` `topUpNamedSkills`, `TOP_UP_GROUP_SIZE` |
-| Teja ruled 2026-11-12 (`5414b39`) | Resume chat: prompts sent while an answer is in flight are queued first-in first-out. Each one goes out only after the previous reply and its auto-applied edits have landed. | `apps/web/src/features/approval/AiEditPanel.tsx` |
-| Teja ruled 2026-11-12 12:45 IST (`c77b31f`) | Compact achievements and certifications row. An achievement with no description and one bullet prints run-in as `Label: text`. An entry with exactly one link makes its title the link. Entries in the row sit 1.2mm apart. | `packages/resume-template/src/render-resume-html.ts` `renderAchievement` / `renderUndatedEntry`, `print-styles.ts`, `page-fit.ts` |
-| Teja ruled 2026-11-07 (A) | A posting keyword the master bullet had and the tailored bullet lost is an audit finding (`jd_keyword_dropped`). | `_shared/audit/detector.ts` |
-| Teja ruled 2026-11-07 22:43 IST | "the tailored resume and the resumes after applying edits need to be in 1 page only, this is rule." | `page-trim.ts`, `page-fit.ts`, `worker/src/render-resume-pdf.ts` |
-| Teja ruled 2026-11-07 23:00 IST | Typography first, then content; never remove skills; fail closed when floors overflow. | `page-trim.ts` header |
-| Teja ruled 2026-11-07 23:18 IST | The fit runs live in the approval editor on every edit, deterministically, not by AI. | `apps/web/src/features/approval/pageFitEdit.ts` |
-| Teja ruled 2026-11-07 23:55 IST, **superseded 2026-11-09** | Certifications were trimmed before bullets. | (replaced by the next row) |
-| Teja ruled 2026-11-09 20:41 IST | At least 5 certifications and every achievement on every tailored resume; neither is ever page-trimmed. The fit trims bullets only. | `page-trim.ts` `PAGE_FIT_FLOORS` (`minCertifications`, `minAchievements`) and `TRIM_ORDER` |
-| 2026-11-08 (`dc8ac5c`) | Two denser typography rungs (4 and 5). Body font never below 9.5pt. | `page-fit.ts` `TYPOGRAPHY_LADDER` |
+| 2026-11-07 22:43 | "the tailored resume and the resumes after applying edits need to be in 1 page only, this is rule" | `_shared/tailor/page-trim.ts:3`, `worker/src/render-resume-pdf.ts:116` |
+| 2026-11-07 (D1) | An invented skill ref is dropped and recorded, not fatal | `_shared/tailor/tailorer.ts:670` |
+| 2026-11-07 (A, D4) | A posting keyword the master bullet had and the tailored bullet lost is a finding; summary numbers must be in a cited node | `_shared/audit/detector.ts:777`, `:874` |
+| 2026-11-08 15:36 + 15:46 | Content rules: max 2 projects, `proj_applyy` always one, education >= 2, Aczen >= 4 bullets | `_shared/tailor/content-rules.ts:1`, `page-trim.ts:61` |
+| 2026-11-08 16:06 | "every tailored resume prints a summary matched to the role" | `_shared/tailor/content-rules.ts:224` |
+| 2026-11-09 20:41 | ">= 5 certifications and EVERY achievement"; neither is ever trimmed | `_shared/tailor/content-rules.ts:6`, `page-trim.ts:55`, `:67` |
+| 2026-11-10 12:14 | "every resume needs to contain an AI skill group with min 5 AI…" skills, most JD-relevant, master only | `_shared/tailor/page-trim.ts:70`, `tailorer.ts:187` |
+| 2026-11-12 13:57 | "at least 5 skill groups" | `_shared/tailor/tailorer.ts:177` |
+| 2026-11-18 | Each group ships its profile core first, then JD-ranked master skills | `_shared/tailor/tailorer.ts:173` |
+| 2026-11-21 15:34 | Resume chat: "every edit he prompts in the resume chat is applied and done … NO Apply button"; applied server-side | `_shared/resume-edit/server-plan.ts:3`, `resume-assist/server-apply.ts:3` |
+| 2026-11-21 18:54 | "my ai need to full autonomous able to do most of things except those personal details" | `resume-assist/assist.ts:677` |
+| 2026-11-23 (S32) | A JD must-have the master holds is never dropped | `_shared/tailor/tailorer.ts:273` |
+| 2026-11-24 13:42 (S45) | Chat replies were a "very shit reply"; now plain "Done." / "Nothing changed." replies | `_shared/resume-edit/server-plan.ts:268` |
+| 2026-11-24 14:55 (S46) | Headline never shows a role title Teja never held ("Site Reliability Engineer"? "nope") | `_shared/tailor/tailorer.ts:691`, `content-rules.ts:328` |
+| 2026-11-24 14:55 | "Skills per group = min 6, then fill the line" | `_shared/tailor/tailorer.ts:178` |
+| 2026-11-24 19:06 | Master headline stays "Full Stack AI Engineer" (memory `applyyy-2026-11-24-salary-and-1906-rulings`) | master data, not code |
+| 2026-11-24 23:55 | Skill_Ranking tiers (jobhuntt `Skill_Ranking.md`) pick the skills | `_shared/tailor/skill-profile.ts:17` |
 
----
+Banned resume text (graduation year, CGPA, named claims) is enforced at the PDF gate; each pattern carries its
+ruling date in `worker/src/ats-parse-check.ts:207-238`.
 
-## 3. How it works
+## 4. How it works
 
-### 3.1 The flow
+### 4.1 The flow
 
 ```mermaid
 flowchart TD
-  M[(master_profiles<br/>version N, immutable)] --> T
-  S[application at 'scored'] --> T[tailor edge function]
-  T -->|prompt: master in trusted region,<br/>posting fenced as untrusted| G[Gemini]
-  G -->|JSON of refs = TailoredProfile| P[parse + dedupe repeated refs]
-  P --> D1[drop invented skill refs D1]
-  D1 --> SH[shape skill groups D2]
+  M[(master_profiles<br/>newest version)] --> T
+  S[application at 'scored'] --> T[tailor]
+  T -->|master trusted, posting fenced| G[Gemini]
+  G -->|refs JSON| SH[dedupe, drop invented skills,<br/>shape skills, content rules, held-title headline]
   SH --> V{validator}
-  V -->|only untraceable words on bullets| RW[one-shot bullet rewrite] --> V2{validator again}
-  V -->|other violations| F[status 'failed'<br/>failure_reason tailor_validation_failed]
-  V2 -->|still bad| F
-  V -->|ok| FIT{one-page fit}
-  V2 -->|ok| FIT
-  FIT -->|floors overflow| F
-  FIT -->|fits| W[write tailored_profile, tailor_refs,<br/>selected_jd_keywords, master_version]
-  W --> TS[status 'tailored']
-  TS --> A[auditor edge function]
+  V -->|bullet words only| RW[one bullet rewrite] --> V
+  V -->|other violation| F[failed]
+  V -->|ok| FIT{one page at floors?}
+  FIT -->|no| F
+  FIT -->|yes| TS[tailored]
+  TS --> A[auditor: pre-gate, already applied,<br/>content rules, master facts, detector]
+  A -->|gate / rule / fact fails| F
   A -->|0 findings| AC[audit_clean] --> AA[awaiting_approval]
   A -->|1+ findings| AF[audit_flagged] --> AA
-  AA -->|Teja edits / attests / approves| AP[approved]
-  AP --> WK[worker renders PDF with the same template,<br/>refuses anything but exactly 1 page]
+  AA -->|daily regate_queue| DF[dropped_filter]
+  AA -->|Teja chats edits: server applies| AA
+  AA -->|Teja approves; edited rows re-audited| AP[approved]
+  AP --> WK[worker renders PDF;<br/>send gate: 1 page, readable, no banned text]
 ```
 
-### 3.2 The master profile
+Edges by name and seed migration: [../../functions/tailor.md](../../functions/tailor.md#db),
+[../../functions/auditor.md](../../functions/auditor.md#db). Read the live graph, not this picture:
+`select * from application_status_transitions where from_status in ('scored','tailored','audit_clean','audit_flagged','awaiting_approval');`
 
-- Table `master_profiles` (`20260909234700_core_tables.sql`). Columns: `version`
-  (assigned by a BEFORE INSERT trigger as max+1), `profile` (jsonb, shape
-  `MasterProfile` in `packages/shared-types/src/profile-nodes.ts`), `content_hash`,
-  `label`. Update and delete are blocked by triggers.
-- `UNIQUE (user_id, content_hash)` (migration `20260910212600_enforce_master_profile_content_hash.sql`):
-  uploading an unchanged profile does not mint a version. The web treats that 23505 as
-  "identical", not as an error (`apps/web/src/features/settings/masterStore.ts`).
-- Node ids must stay stable across versions. Old applications are pinned to old versions,
-  and the auditor reads the pinned one.
-- Ways a new version is made:
-  - PDF upload and review: `packages/master-pdf`, `packages/master-ingest`,
-    `apps/web/src/features/settings/MasterUploadReview.tsx`, `masterIngest.ts`, `masterReview.ts`.
-  - Add a node on the Master page: `apps/web/src/features/settings/masterAdd.ts`,
-    `MasterProfilePage.tsx`.
-  - Attest from the approval page (section 3.7).
-- Optional `summary_variants`: alternative headline + summary. The tailor may pick one per
-  job by id (`d9bbad2`, 2026-11-07). The response schema closes `summary_variant` to the
-  master's own ids (`_shared/tailor/prompt.ts`).
-- Current version: `select max(version) from master_profiles`.
+### 4.2 The master profile and which version is used
 
-**Which version is used where**
+- Table `master_profiles`: `version` (BEFORE INSERT trigger, max+1 per user), `profile` jsonb, `content_hash`.
+  Insert-only. An unchanged upload does not mint a version (`UNIQUE (user_id, content_hash)`).
+- New versions come from PDF upload/review (`packages/master-pdf`, `packages/master-ingest`), the Master page
+  `+ Add` (`_shared/resume-edit/master-add.ts`), and the resume chat when Teja adds a skill or bullet the master
+  lacks (`attest-skill.ts`, `attest-bullet.ts`).
 
 | Reader | Version |
 |---|---|
-| tailor (`tailor/index.ts`) | newest (`order by version desc limit 1`) |
-| validator | the version the tailor passed in; Gemini must echo it back (`master_version_mismatch` otherwise) |
-| auditor | the version **pinned** on the row (`_shared/audit/pinned-master.ts`; closed union `pinned | unpinned | invalid_pin | pinned_version_missing`) |
-| approval page re-check | the version pinned on the row now (an attest moves the pin) |
+| tailor | newest (`supabase/functions/tailor/index.ts:177`); stored on the row as the pin |
+| validator | the one the tailor passed; Gemini must echo it (`master_version_mismatch` otherwise) |
+| auditor, cover-letter | the **pinned** version (`_shared/audit/pinned-master.ts`), no fallback to newest |
+| resume chat | the pin; an attest that writes a new master repins the row (three pins move together) |
+| skill-gap | newest |
 
-When the master changes, rows already in the queue are re-run by moving them back to
-`passed_filters` and dispatching `postscreen-drain.yml` by hand (commit `87fff82`, migration
-`20261101173000_master_change_reruns_pipeline.sql`). See memory `applyyy-master-change-rerun`.
+The master version in use, live:
 
-### 3.3 The tailor
+```sql
+select version, created_at from master_profiles order by version desc limit 1;
+select master_version, count(*) from applications where status in ('awaiting_approval','approved') group by 1;
+```
 
-Entry: `supabase/functions/tailor/index.ts`. It is glue only. Logic lives in pure modules:
+A master change does not re-tailor queued rows by itself. Teja ruled 2026-11-24 19:06: no re-audit and no
+re-tailor of the queue for that round (memory `applyyy-2026-11-24-salary-and-1906-rulings`).
 
-| File | Job |
-|---|---|
-| `_shared/tailor/tailor-batch.ts` | Which `scored` rows can be tailored at all (for example, not an empty posting). |
-| `_shared/tailor/posting-text.ts` | Stored postings may be raw HTML; every reader sees text (N1, 2026-11-07). |
-| `_shared/tailor/prompt.ts` | Builds the prompt. Master and pin go in the instruction region; the posting goes in a fenced untrusted region. Also the keep rule: never remove a JD keyword the master bullet already has (`630d6b5`). |
-| `_shared/tailor/tailorer.ts` | The runner: prompt, model, parse, dedupe, D1 skill drop, D2 skill shape, validate, one-shot rewrite, one-page fit. |
-| `_shared/tailor/jd-keywords.ts` | Deterministic posting keywords (`extractJdKeywords`, `keywordAppearsIn`). Used for skill ranking, trimming, and stored as `selected_jd_keywords`. |
-| `_shared/tailor/validator.ts` | The honesty gate (section 3.4). |
-| `_shared/tailor/page-trim.ts` | The content side of the one-page rule (section 3.5). |
-| `_shared/tailor/persist.ts` | The write order (below). |
+### 4.3 Tailor, skills and headline
 
-Batch size: default 10, max 25 per call (`tailor/index.ts`). Each call has a deadline;
-rows not reached are reported as `deferred`.
+Full detail: [../../functions/tailor.md](../../functions/tailor.md). In short:
 
-**Write order (persist.ts).** "The status is a claim that the payload exists."
+- **Skills** (`shapeSkillGroups`, `_shared/tailor/tailorer.ts:221`): 5-7 groups; the AI group always seated with
+  >= 5 AI skills; each group seats 6, then fills the printed line with the next most relevant master skills, up to
+  2 lines (`packages/resume-template/src/page-fit.ts:597`). Ranking: JD-required, then the profile's core (Keep),
+  then JD tier weight, Skill_Ranking `priority1`/`priority2`, model pick, master order. `jdOnly` skills only when the
+  JD names them; `never` skills never. Tiers are code in `_shared/tailor/skill-profile.ts`.
+- **Headline:** the held title closest to the job title (`pickHeldTitle`, `content-rules.ts:328`), from experience
+  roles plus the approved allow-list, no seniority words. The master's own headline prints only when no held title
+  is printable (`validator.ts:1078`).
 
-1. One UPDATE writes `tailored_profile`, `tailor_refs`, `selected_jd_keywords`,
-   `master_version`, and clears `cover_letter` + `cover_letter_generated_at`.
-2. Only then `advance_application_status(..., 'tailored', 'tailor', detail)`.
+### 4.4 The one-page rule
 
-The event `detail` records what the tailor changed, so nothing is silent:
-`deduplicated_refs`, `skills_floor_added`, `skills_dropped`, `skills_invented_dropped`,
-`retry` (first violations + rewritten refs), `page_fit_trimmed`.
+Two halves, both pure, shared by the tailor (Deno), the chat edits and tests:
 
-On refusal the row goes `scored -> failed` with `failure_reason` =
-`tailor_validation_failed` or `tailor_input_unusable`, written before the move.
-Read the reasons:
-`select detail from application_events where agent='tailor' and detail->>'reason'='tailor_validation_failed'`.
+1. **Typography ladder** (`packages/resume-template/src/page-fit.ts:67-78`): six rungs from body 10.5pt / 14 mm
+   margin down to body 9.5pt / 7 mm margin. The renderer picks the widest rung that fits, so preview, download and
+   PDF use the same rung.
+2. **Content trim** (`_shared/tailor/page-trim.ts`, `fitToOnePage`): only when the densest rung overflows. Removes
+   whole bullets, never shortens one. `TRIM_ORDER` (`:105`): project bullet over the soft cap of 4, then the
+   weakest bullet by JD keywords, then a project from 4 to 3.
 
-**One-shot rewrite (`87098fc`, 2026-11-05).** If every violation is an untraceable word
-on a bullet, the tailor asks Gemini once to rewrite only those bullets, naming the banned
-words. The merged resume goes through the same unchanged validator. Any other violation
-fails the row with no extra call.
+Floors (`PAGE_FIT_FLOORS`, `page-trim.ts:36-78`, change them only there): experience bullets 1, `exp_aczen` 4,
+project bullets 3 (soft cap 4), achievement bullets 1, achievements all, certifications 5, projects at most 2,
+education 2, AI skills 5. Skills, summary and education are never removed.
 
-### 3.4 The validator
+The fit is a **model** (Deno cannot lay out HTML). `worker/test/page-fit-calibration.test.ts` holds it to real
+Chromium. The real check is at send time (4.7). Measure queued rows: `worker/src/cli/resume-pages.ts`.
 
-`supabase/functions/_shared/tailor/validator.ts`. Pure: no clock, network or database.
-It returns either `{ ok: true, resume: ResolvedResume }` or `{ ok: false, violations }`.
+### 4.5 The auditor
 
-| Violation kind | Meaning |
-|---|---|
-| `unresolved_ref` | A ref that exists nowhere in the pinned master. Invented content. |
-| `misattributed_bullet` | A real bullet placed under the wrong job or project. |
-| `duplicate_ref` | The same master node used twice. |
-| `empty_selection` | Nothing substantive selected. |
-| `master_version_mismatch` | Answered against a different master version than the pin. |
-| `summary_without_refs` | Summary prose with no master nodes behind it. |
-| `invented_metric` | A number not in the referenced master bullet. |
-| `unverifiable_token` | A word in a rewording that traces to nothing in the master. |
-| `ambiguous_master_ids` | The master itself has two nodes with one id. Fix the master, not the tailor. |
-| `page_overflow` | Produced by the tailorer, not the validator: over one page even at every floor. Carries `blockedBy`. |
+Full detail: [../../functions/auditor.md](../../functions/auditor.md). It re-runs the screener gates (work-auth
+included) before a human sees the row, enforces content rules and master facts (including the held-title headline),
+and runs the grounding detector. Zero findings is `audit_clean`; any finding is `audit_flagged`
+(`_shared/audit/audit.ts:61-64`). Clean rows may be batch-approved; flagged rows are reviewed one by one. Daily, it
+also re-gates the approval queue itself and drops rows that now fail a gate.
 
-**Why the validator output must be stable.** The approval page rebuilds the tailor's
-original resume by re-running this validator over the stored `tailor_refs` and the
-pinned master (`rebuildOriginal` in `apps/web/src/features/approval/tailoredEdits.ts`).
-It compares the rebuild with the stored `tailored_profile` to show what Teja edited.
-So a new optional field must be copied "as held" (absent stays absent). Normalising it
-to `[]` broke this once (memory `applyyy-validator-rebuild-must-equal-snapshot`; guard:
-`apps/web/test/tailorRefsWithoutSchemaVersion.test.ts`).
+### 4.6 Review and the resume chat
 
-**Provenance gates (2026-11-21, `e1f4b520`).** An AI-written bullet (one with `sources`) must
-trace every number and tech name to its master sources. The Aczen internship title must be on
-the allow-list Teja approved (`EXPERIENCE_TITLE_ALLOW_LIST` in `validator.ts`). The headline
-may hold only job-title words (`checkHeadline` in `content-rules.ts`). The auditor moves a row
-to `failed` when a role, company or date differs from the master.
+Folder `apps/web/src/features/approval/`. The edit logic moved server-side on 2026-11-21 (S9i): the web files
+`attestSkill.ts`, `attestBullet.ts`, `saveTailoredEdit.ts`, `pageFitEdit.ts` now re-export
+`supabase/functions/_shared/resume-edit/*`.
 
-### 3.5 The one-page rule
+- `tailored_profile` is writable only at `scored`, `audit_flagged`, `awaiting_approval` (trigger
+  `guard_tailored_profile_freeze`, `20261006190000_freeze_tailored_profile_outside_review.sql`). After approval it is
+  frozen.
+- **Chat edits** (full detail: [../../functions/resume-assist.md](../../functions/resume-assist.md)): every op is
+  applied by the server, no Apply button. Remove ops and named adds apply directly. A new skill or bullet goes into a
+  new master version first. A reworded bullet with words the master does not ground comes back "Suggested, not
+  applied". Personal details are refused. Every end state must still fit one page and keep every floor.
+- **Approve re-check** (`approveCheck.ts`): an edited row is re-audited on Approve; any error holds the approval.
 
-Two halves, both pure, both shared by the tailor (Deno), the web editor (browser) and tests (Node).
+### 4.7 The template, visible URLs and the PDF send gate
 
-**Half 1: typography ladder** (`packages/resume-template/src/page-fit.ts`).
-`renderResumeHtml` picks the widest rung that fits by itself. So the preview, the
-download and the submitted PDF always use the same rung, and no "scale" field is stored.
+- `renderResumeHtml` (`packages/resume-template/src/render-resume-html.ts`) is pure and deterministic, single
+  column. It takes a `ResolvedResume`, which holds no master, so it cannot resolve a ref by accident.
+- **Visible URLs** (`c0fcebe4`, 2026-12-02): contact-line and project links print as short visible URLs
+  (`linkText`, `render-resume-html.ts:256-262`: strips `https://`, `www.` and the trailing slash; the `href` is
+  unchanged). Certifications and achievements keep their label. Achievements and certifications go side by side
+  only when the stacked layout misses one page at the smallest type (`:657-663`).
+- **PDF send gate** (`renderResumePdf`, `worker/src/render-resume-pdf.ts:79`), on every render site (apply-one,
+  apply-kit, assisted submit, rehearse):
+  1. exactly 1 page, else `ResumeNotOnePageError` (`:124-126`);
+  2. text layer readable: every tailored skill present, headings in order (`checkAtsReadability`,
+     `worker/src/ats-parse-check.ts:59`), else `ResumeGateError` (`:135-137`);
+  3. no banned text (`BANNED_RESUME_PATTERNS`, `ats-parse-check.ts:207-238`), else `ResumeGateError` (`:139-141`).
+  It runs before `approved -> applying` (`worker/src/apply-one.ts:857-890`). On a throw no status is written; the
+  row stays `approved` and nothing is sent. It does not check that URLs are present. The web download is not gated.
+- The worker runs from the repo on each workflow run, so the gate is in force on main; the web template ships on
+  Vercel's push deploy.
 
-| Rung | Font scale | Line height | Gap scale | Page margin |
-|---|---|---|---|---|
-| 0 | 1 (body 10.5pt) | 1.38 | 1 | 14mm |
-| 1 | 1 | 1.30 | 0.8 | 12mm |
-| 2 | 0.952 | 1.28 | 0.7 | 11mm |
-| 3 | 0.905 (body 9.5pt) | 1.25 | 0.6 | 10mm |
-| 4 (dense, 2026-11-08) | 0.905 | 1.18 | 0.4 | 8mm |
-| 5 (readable minimum) | 0.905 | 1.15 | 0.3 | 7mm |
+## 5. Rules and guardrails
 
-The fit is an **estimate** (a line model), because Deno and Node cannot lay out HTML.
-The model may be pessimistic, never optimistic. `worker/test/page-fit-calibration.test.ts`
-renders a ladder of resumes in real Chromium under both possible fonts and asserts
-"model says fits" implies "real PDF is one page".
+- No fact without a master node. New facts enter only through a new master version.
+- Validator before auditor: a fabrication caught by code never costs a Gemini call.
+- Payload before status; every status change through `advance_application_status()`.
+- Removal, never shortening, to fit one page. Never remove skills, summary or education.
+- Fail closed on overflow at every stage: tailor refuses, chat edit refuses, worker throws.
+- One renderer for preview, download and submit.
+- Do not "fix" Teja's deliberate master content (memory `applyyy-master-v8-rulings`).
 
-**Half 2: content trim** (`supabase/functions/_shared/tailor/page-trim.ts`, `fitToOnePage`).
-Runs only when even rung 5 overflows. It **removes** whole items; it never shortens a
-bullet, because a cut sentence can change the claim's meaning.
+## 6. Edge cases and failure modes (feature level)
 
-`TRIM_ORDER` (first step with a candidate wins; fit is re-measured after each removal):
+Per-function tables are in each function doc. Across the feature:
 
-1. `project_bullet_over_cap`: a project with more than 4 bullets loses one first.
-2. `weakest_bullet`: the bullet with the fewest JD keywords (ties: the later one).
-3. `project_bullet_to_floor`: a project goes from 4 bullets to 3, only when every other bullet is at
-   its floor.
+| Case | What happens | Where |
+|---|---|---|
+| Master changes while rows wait | Rows keep their pin; auditor and chat use the pin, not the newest | `_shared/audit/pinned-master.ts:13-15` |
+| Pin missing or version deleted | Auditor fails the row; cover-letter skips it | `auditor/index.ts:513-531`, `cover-letter/run.ts:168-173` |
+| Gemini down or quota spent | Tailor leaves the row at `scored`; chat answers 429/503/502 | `tailor/index.ts:267`, `resume-assist/assist.ts:2490-2494` |
+| Page model says one page, real PDF is two | Worker refuses to send; row stays `approved` | `worker/src/render-resume-pdf.ts:124-126` |
+| Chat edit breaks a floor or the page | Whole answer refused, reply says why | `_shared/resume-edit/server-plan.ts:245-248` |
+| Approve on an edited row whose re-audit errors | Approval held | `apps/web/src/features/approval/approveCheck.ts:72` |
 
-Only bullets are trimmed. Certifications and achievements are never removed (Teja, 2026-11-09 20:41).
-Re-check: `git grep -n "TRIM_ORDER" -- supabase/functions/_shared/tailor/page-trim.ts`.
+## 7. Known gaps and open questions
 
-Floors (`PAGE_FIT_FLOORS`, change them only there):
+- **Stale code comments:** `validator.ts:97` says a refused row "goes to audit_failed" (no such status; it goes to
+  `failed`). `auditor/index.ts:312-313` says "nothing writes" `applications.master_version`, but the tailor writes it
+  (`_shared/tailor/persist.ts:134`). `cover-letter/index.ts:14-15` says nothing invokes it; `satellites.yml` does.
+- **`tailored_hash` is not built.** The column exists; nothing computes it.
+- **Interview prep is not grounded** in the master ([interview-prep](../../functions/interview-prep.md)).
+- **Re-tailor from `audit_flagged`** is a human-only edge with no UI lane wired.
+- **Deploy state:** the 2026-12-02 tailor commits (`6bd612be` headline + line-fill, `d8933c0f` Skill_Ranking) are on
+  main; edge function deploy pending as of 2026-12-03. Check `updated_at` with MCP `list_edge_functions`.
 
-| Floor | Value |
-|---|---|
-| Experience bullets per entry | 1 |
-| `exp_aczen` (the Aczen internship) | 4 |
-| Project bullets per entry | 3 (soft cap 4) |
-| Achievement bullets per entry | 1 |
-| Achievement entries | all (`minAchievements` is `Number.POSITIVE_INFINITY`) |
-| Certification entries | 5 |
-| Projects | at most 2 (`maxProjects`) |
-| Skills, summary, education | never removed |
+## 8. Related docs
 
-If the floors still overflow, the tailor refuses with `page_overflow` and `blockedBy`,
-and the row goes to `failed`. A trimmed profile is re-validated by the same validator.
-
-**The three gates in practice**
-
-| Where | What happens |
-|---|---|
-| Tailor | Fit after validation; trims recorded as `page_fit_trimmed`; refuse on overflow. |
-| Web editor | Every save runs `fitEditToOnePage` (`apps/web/src/features/approval/pageFitEdit.ts`). Teja sees a notice of what was cut; the event records it. A batch of edits is saved atomically and fitted on its end state (`onEditBatch`, T16). |
-| Worker | `worker/src/render-resume-pdf.ts` counts real PDF pages and throws `ResumeNotOnePageError` unless the count is exactly 1. All four render sites go through it, and it runs before `approved -> applying`, so nothing is sent. |
-
-Measure page counts of queued rows: `worker/src/cli/resume-pages.ts`.
-
-### 3.6 The auditor
-
-Entry: `supabase/functions/auditor/index.ts`. Reads rows at `tailored`.
-
-1. Re-runs the matcher's pre-gate (`auditor/pregate.ts`, `394d9ed`, 2026-11-05), so a
-   leak upstream is caught before a human sees the row.
-2. Loads the **pinned** master (`_shared/audit/pinned-master.ts`). Bullet fidelity is
-   checked against the pinned master only, never the resume's own text (`49cd616`).
-3. `auditApplication` (`_shared/audit/audit.ts`) calls `detectAuditFindings`
-   (`_shared/audit/detector.ts`).
-4. Writes `audit_findings` (jsonb array), then moves `tailored -> audit_clean | audit_flagged`,
-   then `-> awaiting_approval`. Rows stuck between the two moves are retried (self-healing).
-
-Finding kinds (`AUDIT_FINDING_KINDS` in `packages/shared-types/src/enums.ts`):
-
-| Kind | Meaning |
-|---|---|
-| `unresolved_ref` | A ref the pinned master does not hold. |
-| `misattributed_bullet` | Real bullet, wrong parent. Carries `claimed_parent_ref` and `actual_parent_ref`. |
-| `unfaithful_rewording` | Right bullet, but the words claim more: a new number, a new technology, scope inflation. Since `11e858f` also: a bullet naming a skill its master entry never used. |
-| `summary_unsupported` | Summary prose not backed by its refs. Since `11e858f` also: a summary skill word the master never names. |
-| `jd_keyword_dropped` | A posting keyword the master bullet had and the tailored bullet lost. Carries `keywords`. |
-| `other` | Anything unclassified. |
-
-Each finding has `path` (positional) and, since `6526679`, `ref_path` (ref-keyed, what the
-review page uses). Words allowed in a rewording without a source are a fixed list,
-`ALLOWED_RHETORICAL_WORDS` in `detector.ts` (verbs like "designed", "shipped"; articles).
-
-Bucket meaning (from the transition seed): `audit_clean` rows may be batch-approved;
-`audit_flagged` rows are reviewed one by one. `audit_flagged -> tailored` (re-tailor) is
-human-only. Read the live edges, do not trust this list:
-`select * from application_status_transitions where from_status in ('tailored','audit_clean','audit_flagged')`.
-
-### 3.7 Review, edits and attestation (web)
-
-Folder: `apps/web/src/features/approval/`. Details in [web-app.md](../../features/web-app.md).
-
-- `tailored_profile` can be written only at `scored`, `audit_flagged` and `awaiting_approval`
-  (trigger `guard_tailored_profile_freeze`, migration `20261006190000`). After approval it
-  is frozen: "what you approved is byte-for-byte what gets sent".
-- `saveTailoredEdit.ts` is the one write path for an edit. It writes the resume first,
-  then an `application_events` note with a closed `EditEventKind` (for example
-  `resume_edit`, `resume_add_skill`, `resume_attest_skill`, `resume_attest_bullet`).
-  An edit must trace to the master (`tracesToMaster` in `tailoredEdits.ts`).
-- **Attest a skill** (`attestSkill.ts`): Teja clicks a missing JD keyword. The skill is
-  inserted into a **new master version** first, then added to this resume, and the row is
-  re-pinned. A skill the row's pinned master already holds is added at the pin, with no master
-  write and no re-pin (`2523886a`). A skill the latest master holds under another spelling is
-  refused with the master's own name and group (`87a7ade`).
-- **Attest a bullet** (`attestBullet.ts`): same order for a new bullet under a chosen entry.
-- A re-pin moves three pins together: `applications.master_version`,
-  `tailored_profile.master_version`, `tailor_refs.master_version`.
-- **Approve re-check** (`approveCheck.ts`): when an edited row is approved, the auditor's
-  own `auditApplication` runs again on the stored resume and the currently pinned master.
-  It fails closed: any error or odd shape is "unverified" and holds the approval.
-- **AI resume chat** (`AiEditPanel.tsx`, `aiEdit.ts`, edge function `resume-assist`): suggests
-  edit ops. An edit applies by itself only when the audit finds it grounded (`c734552`).
-  Every result still passes the one-page fit.
-
-### 3.8 The template
-
-`packages/resume-template/src/render-resume-html.ts` (`renderResumeHtml`), styles in
-`print-styles.ts`. Three properties it must keep:
-
-1. Pure: output depends only on the argument.
-2. Deterministic: no Date, Intl, random or sort. Node and Deno give the same sha256
-   (`test/cross-runtime-hash.ts`).
-3. Single column, for ATS reading order. No CSS `order` or `row-reverse` tricks.
-
-It takes a `ResolvedResume`, which has no master and no raw dates, so it cannot resolve
-a ref or format a date even by accident. The worker renders the PDF at submit time from
-the frozen `tailored_profile` (`worker/src/render-resume-pdf.ts`), not from a stored
-file; `resume_storage_path` is a record, not the source.
-
-Since 2026-11-21 (`f83847b7`): only the certification name is bold and linked; split titles and
-run-ins have a hanging indent; the run-in and split gaps scale with the page-fit rung. The worker
-prints with `preferCSSPageSize`, through one shared `RESUME_PDF_OPTIONS` used by both the renderer
-and the page-count CLI (`0f0391ac`).
-
----
-
-## 4. Rules and guardrails
-
-- **No fact without a master node.** Skills are bare refs. Bullets carry refs. New facts
-  enter only through a new master version (upload, Master page add, or attest).
-- **Validator before auditor.** A fabrication caught by typed code never costs a Gemini call.
-- **A refusal is data.** Violations and findings are stored on events and rows, never only
-  in a stack trace.
-- **Payload before status.** Write `tailored_profile` first, then advance.
-- **Every status change goes through `advance_application_status()`.**
-- **Removal, never shortening,** when fitting one page.
-- **Never remove skills, summary or education** to fit.
-- **Fail closed** on overflow at every stage: tailor refuses, editor refuses, worker throws.
-- **One renderer** for preview, download and submit.
-- **Agents never attest.** `attested_by_human` and master attestations come from Teja's
-  browser actions. Agent writes are refused or stay unattested.
-- **Do not "fix" Teja's deliberate master content** (memory `applyyy-master-v8-rulings`).
-
----
-
-## 5. Known gaps and open questions
-
-- **`tailored_hash` is not built.** `PROJECT_PLAN.md` designs `hash(master_version +
-  selected_jd_keywords)` as a PDF cache key. The column exists; nothing computes it.
-- **`SCHEMA_CONTRACT.md` is stale** on the AuditFinding union (pending tasks, item 12).
-- **Stale comment in code:** `validator.ts` line 78 says a refused row "goes to
-  audit_failed". No such status exists; the tailor moves it to `failed`
-  (`persist.ts`). `PROJECT_PLAN.md` already records that `audit_failed` was never real.
-- **Rows trimmed in an old order:** rows tailored before 2026-11-09 20:41 IST may have lost
-  certifications to the trim (`page-trim.ts` ruling history). Today only bullets are trimmed.
-- **Two rows failed `page_overflow`** (Tether 04d5c6e4, L&T 7890ff1b) before the dense
-  rungs. The handoff says they fit on rungs 5 and 4 and should be re-run once the tailor
-  is confirmed deployed from `dc8ac5c`. Check with `supabase functions list` (order by `updated_at`).
-- **No cron runs the tailor, and no cron audits a tailored row.** Runs come from a manual dispatch of
-  `postscreen-drain.yml`, `run-one.yml`, the web runner ("Run pipeline", "Send through
-  pipeline") and job-link intake. Since 2026-11-18 scouted rows wait in Ready to tailor; only
-  pasted links run to the approval queue on their own. The daily `postscreen-drain.yml` cron
-  calls only `auditor?mode=regate_queue` (no Gemini).
-- **Re-tailor from `audit_flagged`** is a human-only edge; the UI lane for it is not wired
-  (`persist.ts` comment, `apps/web/src/data/humanLanes.ts`).
-- **The page fit is a model.** It is held to Chromium by the calibration test. A new font
-  or CSS change needs that test re-run, or the worker gate will catch page two at submit time.
-- **Resolved 2026-11-09 20:41 IST:** the trim-order and achievements-floor question. At least 5
-  certifications and every achievement stay; only bullets are trimmed.
-
----
-
-## 6. Related docs
-
-- [Pipeline end to end](../../architecture/pipeline-end-to-end.md)
+- [Tailor docs index](../../tailor/README.md)
+- [Pipeline end to end](../../architecture/pipeline-end-to-end.md), [agents](../../architecture/agents.md)
 - [Schema and status graph](../../db/schema-and-status-graph.md)
-- [Edge functions](../../functions/README.md)
-- [Web app](../../features/web-app.md)
-- [CI and workflows](../../ops/ci-and-workflows.md)
-- `PROJECT_PLAN.md` sections 7 and 10 (template guarantee, trust boundaries)
-- `packages/resume-template/README.md`
-- Handoff: the newest `docs/handoff/*orchestrator-handoff.md` (`ls docs/handoff | tail`) and `docs/handoff/2026-11-12-1305-pending-tasks.md`
+- [Edge functions reference](../../functions/README.md)
+- [Web app](../../features/web-app.md), [approval queue](approval-queue.md)
+- [AI and LLM usage](../../technical/ai-and-llm.md)
