@@ -24,7 +24,8 @@ function field(label: string, kind: FormField['kind'] = 'combobox'): FormField {
 
 /** The master's education and location, shaped as the live v3 profile (MasterEducation keys). */
 const master = {
-  identity: { full_name: 'Teja Mallam', headline: null, email: 'tejamallam00@gmail.com', phone: '9392256662', location: 'Hyderabad, India', links: [] },
+  // Fixture phone, never a real one: the repo is public (2026-12-03).
+  identity: { full_name: 'Teja Mallam', headline: null, email: 'tejamallam00@gmail.com', phone: '9000000000', location: 'Hyderabad, India', links: [] },
   education: [
     { id: 'ed1', institution: 'Vardhaman College of Engineering', degree: 'Bachelor of Technology', field: 'Computer Science' },
     // A second entry, to prove only education[0] (the first in document order) is read.

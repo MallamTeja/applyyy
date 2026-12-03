@@ -52,7 +52,8 @@ const latestMaster = {
     full_name: 'Teja Mallam',
     headline: null,
     email: NEW_EMAIL,
-    phone: '9392256662',
+    // A fixture number, never a real one: the repo is public (2026-12-03).
+    phone: '9000000000',
     location: 'Hyderabad, India',
     links: [{ id: 'l1', label: 'LinkedIn', url: 'https://linkedin.com/in/teja' }],
   },
