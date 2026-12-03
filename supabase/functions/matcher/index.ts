@@ -91,6 +91,8 @@ import { nextSweepCursor, parseMatcherMode, PREGATE_ONLY_MAX_BATCH, selectScorer
 import { loadPreGatePreferences, type ConfigReader } from "../_shared/pregate-config-loader.ts";
 // The matcher-scoped 5 s Gemini pacer (2026-11-09): the shared 500 ms default let a page burst past ~15 RPM.
 import { matcherPacer } from "./pacer.ts";
+// S33: the closed seniority signal table, applied to the model's score before the floor decides.
+import { penalizedScore, seniorityPenalty } from "./seniority.ts";
 
 // Default batch limit for one invocation to preserve key pool quota.
 // Controls how many application rows are processed per function call.
@@ -632,7 +634,17 @@ Deno.serve(withErrorBoundary("applyy-matcher", async (req: Request): Promise<Res
         // W2 (2026-11-01): it is no longer retried forever. It is HELD, and settleModelFailures
         // fails it after the batch if another row's score was readable this run AND this row was
         // already unreadable in an earlier run (code-review #5: one bad answer is not the row).
-        const threshold = decideScoreThreshold(matchScore.score, isHumanPicked(job?.discovered_via));
+        // S33 (2026-11-24): the model judges skills and is blind to grade, so a senior posting the
+        // screener lets through (Senior/Staff/Lead, soft "4+ years", "veteran founding engineer")
+        // loses fixed points here, BEFORE the floor, so a middling senior match drops instead of
+        // costing a tailor call and Teja's review. Pure and closed (seniority.ts); no extra Gemini call.
+        const seniority = seniorityPenalty(job?.title ?? "", job?.description_raw ?? null);
+        // Only a valid 0-100 integer is adjusted; junk passes through so the threshold still refuses it.
+        const adjustedScore = penalizedScore(matchScore.score, seniority.penalty);
+        // A non-zero penalty is named in the reasoning, so the approval card says why the number is lower.
+        const reasoning = seniority.penalty > 0 ? `${matchScore.reasoning} [seniority -${seniority.penalty}: ${seniority.signals.join(", ")}]` : matchScore.reasoning;
+        // The floor reads the ADJUSTED score: the penalty exists to move rows across it.
+        const threshold = decideScoreThreshold(adjustedScore, isHumanPicked(job?.discovered_via));
         // The refusal branch: report it and move on to the next row.
         if (threshold.kind === "invalid") {
           // Held, not written: the settle step decides whether it is this row's fault.
@@ -646,8 +658,11 @@ Deno.serve(withErrorBoundary("applyy-matcher", async (req: Request): Promise<Res
         // Guarded on status = passed_filters inside writeMatchScore, so a losing duplicate run
         // cannot overwrite a row a faster run already scored (see write-score.ts).
         const written = await writeMatchScore(db, row.id, {
-          match_score: matchScore.score,
-          match_reasoning: matchScore.reasoning,
+          // The ADJUSTED score, the one the floor judged, so the card and the drop never disagree.
+          // Validated by the threshold above (an invalid score returned before this write).
+          match_score: adjustedScore,
+          // The model's reasoning plus the seniority note when one was charged.
+          match_reasoning: reasoning,
           // The drop reason rides in the SAME write as the score, as persistScreenVerdict
           // does it: a dropped row always says why. CLEARED (null, not omitted) on advance:
           // if an earlier run wrote a drop and its RPC then failed, a retry that now scores
@@ -685,8 +700,16 @@ Deno.serve(withErrorBoundary("applyy-matcher", async (req: Request): Promise<Res
           // The threshold's verdict decides the edge; there is no third value by construction.
           threshold.kind === "advance" ? "scored" : "dropped_filter",
           {
-            score: matchScore.score,
-            reasoning: matchScore.reasoning,
+            // The adjusted score, matching the column.
+            score: adjustedScore,
+            // The same reasoning the column holds.
+            reasoning,
+            // The model's own number, so the penalty's effect is measurable from the events alone.
+            raw_score: matchScore.score,
+            // What was charged and why; an empty list and 0 when nothing matched.
+            seniority_penalty: seniority.penalty,
+            // The closed signal names (seniority.ts), never free text.
+            seniority_signals: seniority.signals,
             // The band, so the event log shows WHERE the score fell, not just the number.
             band: threshold.band,
             // Present only on a drop, mirroring the drop_reason column.
@@ -864,8 +887,8 @@ Deno.serve(withErrorBoundary("applyy-matcher", async (req: Request): Promise<Res
     // experience), so the honest name is pre_gate_dropped (#19, owned by peer 2 since 2026-11-07).
     // (The legacy tech_gate_dropped key went in #19 step 3, 2026-11-07, after both workflows switched in a6865e5.)
     pre_gate_dropped: preGateDroppedCount,
-    // The same drops by drop_reason code (tech_gate, tech_gate_unclassified, work_auth,
-    // experience_ceiling), so a reader is never told a work-auth drop was a title problem.
+    // The same drops by drop_reason code (the PreGateDropCode union: tech_gate, work_auth, experience_ceiling and
+    // the rest), so a reader is never told a work-auth drop was a title problem.
     pre_gate_dropped_by_code: preGateDroppedByCode,
     // Rows moved to failed (W2): an unusable job, or an answer that could never be read.
     failed: failedReasons.length,
