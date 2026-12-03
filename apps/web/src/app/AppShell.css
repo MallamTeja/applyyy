@@ -260,6 +260,42 @@
   min-width: 0;
 }
 
+/* main takes focus only as the skip link's landing point; a ring around the whole page would be noise. */
+.shell__main:focus-visible {
+  /* Overrides base.css's :where() ring, which has zero specificity. */
+  box-shadow: none;
+}
+
+/* Skip link (S23 A14): out of the grid flow and off screen until a keyboard user tabs to it. */
+.skip-link {
+  /* Absolute, so the .shell grid gives it no cell and the rail/page columns stay put. */
+  position: absolute;
+  /* Top-left corner, where focus starts. */
+  top: var(--gap-2);
+  /* Same inset on the left. */
+  left: var(--gap-2);
+  /* Above the rail and pages; below the palette (10000) and toasts (9999). */
+  z-index: 9000;
+  /* Comfortable hit area when shown. */
+  padding: var(--gap-2) var(--gap-3);
+  /* Paper surface token, so it themes with light-dark() like the rest. */
+  background: var(--sheet);
+  /* Readable text token on that surface. */
+  color: var(--text-primary);
+  /* Edge token, so it reads as a control against the rail. */
+  border: 1px solid var(--rule-strong);
+  /* Matches the console's small radius. */
+  border-radius: var(--radius-sm);
+  /* Moved above the viewport while unfocused, still reachable by Tab. */
+  transform: translateY(calc(-100% - var(--gap-4)));
+}
+
+/* Keyboard focus brings it into view; a mouse never sees it. */
+.skip-link:focus-visible {
+  /* Back to its resting corner. */
+  transform: none;
+}
+
 /* --- Operator session footer ------------------------------------------- */
 
 .rail__auth {

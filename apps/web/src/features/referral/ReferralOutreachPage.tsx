@@ -332,7 +332,7 @@ export function ReferralOutreachPage(): ReactElement {
 
                     <button
                       type="button"
-                      className={`button button--small ${isSent ? 'button--disabled' : 'button--secondary'}`}
+                      className="button button--secondary button--small"
                       onClick={() => void handleMarkSent(item)}
                       disabled={isSent || isSaving}
                     >

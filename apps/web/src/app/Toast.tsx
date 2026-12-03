@@ -19,6 +19,15 @@ interface ToastContextValue {
 
 const ToastContext = createContext<ToastContextValue | null>(null);
 
+/* How long a toast stays before it removes itself (S23 C6, 2026-11-24).
+ * An error returns null: it stays until the operator closes it, because a failure that vanishes in
+ * 3.2 s is easy to miss. Success and info are confirmations, so they still time out. Pure, so a test
+ * can pin it without a DOM. */
+export function autoDismissMs(kind: ToastKind): number | null {
+  // The close button is the only way out of an error.
+  return kind === 'error' ? null : 3200;
+}
+
 export function ToastProvider({ children }: { readonly children: ReactNode }): ReactElement {
   const [toasts, setToasts] = useState<readonly ToastItem[]>([]);
 
@@ -30,9 +39,10 @@ export function ToastProvider({ children }: { readonly children: ReactNode }): R
     const id = crypto.randomUUID();
     const item: ToastItem = { id, message, kind };
     setToasts((prev) => [...prev.slice(-3), item]); // keep maximum 4 toasts
-    setTimeout(() => {
-      removeToast(id);
-    }, 3200);
+    // Per-kind delay: null means no timer, so an error waits for its close button.
+    const ms = autoDismissMs(kind);
+    // Only timed kinds schedule their own removal.
+    if (ms !== null) setTimeout(() => removeToast(id), ms);
   }, [removeToast]);
 
   const success = useCallback((msg: string) => addToast(msg, 'success'), [addToast]);

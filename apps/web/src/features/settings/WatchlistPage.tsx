@@ -30,6 +30,8 @@ import { useCallback, useEffect, useState } from 'react';
 import type { FormEvent, ReactElement } from 'react';
 
 import { PageHeader } from '../../app/PageHeader';
+// The in-place confirm that guards Remove: a delete has no undo, and native dialogs are banned (S23 C4).
+import { InlineConfirm, armConfirm } from '../../app/InlineConfirm';
 import type { AtsProvider, CompanyWatchlistRow } from '../../data/contract';
 import { supabase } from '../../data/supabase';
 
@@ -468,24 +470,38 @@ export function WatchlistPage(): ReactElement {
                     </td>
                     <td className="identifier">{row.poll_count}</td>
                     <td>
-                      <div className="watchlist-actions">
-                        <button
-                          type="button"
-                          className="button--toggle"
-                          onClick={() => handleToggle(row.id, row.enabled)}
-                          title={row.enabled ? 'Pause polling for this company' : 'Resume polling for this company'}
-                        >
-                          {row.enabled ? 'Pause' : 'Enable'}
-                        </button>
-                        <button
-                          type="button"
-                          className="button--danger-outline"
-                          onClick={() => handleDelete(row.id, row.company_name)}
-                          title="Delete company from watchlist"
-                        >
-                          Remove
-                        </button>
-                      </div>
+                      {/* The confirm opens in place of the buttons, so the row keeps its height (S23 C4). */}
+                      <InlineConfirm id={`watchlist:${row.id}`}>
+                        <div className="watchlist-actions">
+                          <button
+                            type="button"
+                            className="button--toggle"
+                            onClick={() => handleToggle(row.id, row.enabled)}
+                            title={row.enabled ? 'Pause polling for this company' : 'Resume polling for this company'}
+                          >
+                            {row.enabled ? 'Pause' : 'Enable'}
+                          </button>
+                          <button
+                            type="button"
+                            className="button--danger-outline"
+                            /* Opens the inline confirm; nothing is deleted until its Confirm (S23 C4). The
+                               trigger is kept so Cancel and Escape return focus here. */
+                            onClick={(e) => armConfirm(`watchlist:${row.id}`, {
+                              // Named board; the delete has no undo, so the sentence says so.
+                              message: `Remove "${row.company_name}" from the watchlist? This cannot be undone.`,
+                              // For the Confirm and Cancel names: every row has the same two buttons.
+                              action: `Remove ${row.company_name}`,
+                              // The one guarded write.
+                              onConfirm: () => void handleDelete(row.id, row.company_name),
+                              // Where focus returns on Cancel or Escape.
+                              trigger: e.currentTarget,
+                            })}
+                            title="Delete company from watchlist"
+                          >
+                            Remove
+                          </button>
+                        </div>
+                      </InlineConfirm>
                     </td>
                   </tr>
                 ))}

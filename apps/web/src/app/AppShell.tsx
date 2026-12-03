@@ -238,6 +238,8 @@ export function AppShell(): ReactElement {
 
   return (
     <div className="shell">
+      {/* First Tab stop, so a keyboard user skips the fifteen rail links in one keypress (S23 A14). */}
+      <a href="#main" className="skip-link">Skip to content</a>
       <CommandPalette isOpen={paletteOpen} onClose={() => setPaletteOpen(false)} />
       <nav className="rail" aria-label="Console sections">
         {/* Brand and the phone menu toggle share one row, so on a narrow
@@ -373,8 +375,9 @@ export function AppShell(): ReactElement {
       </nav>
 
       {/* The routed page. `main` so screen readers and keyboard users can skip
-          the rail, which matters when the rail has fifteen links in it. */}
-      <main className="shell__main">
+          the rail, which matters when the rail has fifteen links in it.
+          id is the skip link's target; tabIndex -1 lets it take focus so the next Tab starts in the page. */}
+      <main id="main" tabIndex={-1} className="shell__main">
         <Outlet />
       </main>
     </div>

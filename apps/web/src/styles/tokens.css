@@ -142,8 +142,7 @@
   --ink-secondary: var(--text-secondary);
   --ink-muted: var(--text-muted);
 
-  /* Status badge text and border helpers */
-  --traced-ink: light-dark(#15803d, #4ade80);
+  /* Status badge border helper. Badge text uses --traced; a duplicate ink token is gone (S23 K14). */
   --traced-edge: light-dark(rgba(22, 163, 74, 0.25), rgba(74, 222, 128, 0.25));
 
   /* Text on the alarm surface */

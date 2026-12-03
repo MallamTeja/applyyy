@@ -33,13 +33,10 @@
   border: 1px solid var(--rule);
   border-radius: var(--radius-sm);
   color: var(--text-primary);
-  outline: none;
+  /* Eases the global focus ring in and out. No outline:none or :focus rule here (S23 A2):
+     the :where(...):focus-visible double ring in base.css is the focus cue; a local faint
+     shadow used to replace it. */
   transition: border-color 150ms ease, box-shadow 150ms ease;
-}
-
-.discovery__search-input:focus {
-  border-color: var(--accent);
-  box-shadow: 0 0 0 2px var(--accent-subtle);
 }
 
 .discovery__filters {

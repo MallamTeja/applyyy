@@ -22,6 +22,8 @@ import type { ReactElement } from 'react';
 import { PageHeader } from '../../app/PageHeader';
 import { useToast } from '../../app/Toast';
 import { AddQuestionModal } from './AddQuestionModal';
+// The shared Yes/No pair: aria-pressed plus a visible mark, not colour alone (S23 A7).
+import { BoolToggle } from './BoolToggle';
 // Own file so this page's table stays readable; it shares the page's loaded bank.
 import { EligibilityAnswers } from './EligibilityAnswers';
 // The required form questions the worker refused, answered once each (2026-11-05).
@@ -435,22 +437,8 @@ export function AnswerBankPage(): ReactElement {
 
                             {/* BOOLEAN INPUT */}
                             {question.type === 'boolean' && (
-                              <div className="answer-bank__bool-group">
-                                <button
-                                  type="button"
-                                  className={`answer-bank__bool-btn ${draftValue === true || draftValue === 'true' ? 'answer-bank__bool-btn--active-yes' : ''}`}
-                                  onClick={() => setDraftValue(true)}
-                                >
-                                  Yes (True)
-                                </button>
-                                <button
-                                  type="button"
-                                  className={`answer-bank__bool-btn ${draftValue === false || draftValue === 'false' ? 'answer-bank__bool-btn--active-no' : ''}`}
-                                  onClick={() => setDraftValue(false)}
-                                >
-                                  No (False)
-                                </button>
-                              </div>
+                              // The draft may hold 'true'/'false' strings; BoolToggle reads both spellings.
+                              <BoolToggle value={draftValue} onChange={setDraftValue} />
                             )}
 
                             {/* SINGLE SELECT (Gender, Disability, etc.) */}
@@ -656,7 +644,8 @@ export function AnswerBankPage(): ReactElement {
 }
 
 /* One row's Actions cell: Copy, and Delete behind an inline confirm (custom questions only). Hook-free
-   and exported, so test/answerBankDeleteConfirm.test.ts calls the real Delete click handler by value;
+   and exported, so a test can drive the real Delete click handler (e2eSuite.test.ts clicks it; inlineConfirm.test.ts
+   scans it for native dialogs);
    the page owns the state and the write. */
 export function AnswerBankRowActions(props: {
   // The row; its key also keys the confirm slot.

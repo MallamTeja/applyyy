@@ -39,7 +39,8 @@
  */
 
 // useReducer only as a re-render trigger: the per-row lock is a module Set React cannot observe.
-import { useCallback, useEffect, useMemo, useReducer, useRef, useState } from 'react';
+// useId names the JD dialog by its heading (S23 A5).
+import { useCallback, useEffect, useId, useMemo, useReducer, useRef, useState } from 'react';
 import type { ReactElement } from 'react';
 import { Link } from 'react-router-dom';
 
@@ -216,6 +217,8 @@ export function DiscoveredJobsPage(): ReactElement {
   const [selectedType, setSelectedType] = useState<string>('all');
   const [selectedCompany, setSelectedCompany] = useState<string>('all');
   const [activeJdModal, setActiveJdModal] = useState<DiscoveredJob | null>(null);
+  // The JD dialog's heading id, so aria-labelledby gives the dialog the job title as its name (S23 A5).
+  const jdTitleId = useId();
   /* The open modal's FULL description (2026-11-08): the list carries only a 600-char preview, so the modal
      reads description_raw for its one job on open. A union, so "still loading", "failed" and "no text" are
      three different things on screen, never one blank. Keyed by job id so a stale answer is ignored. */
@@ -593,6 +596,22 @@ export function DiscoveredJobsPage(): ReactElement {
       // Late answer dropped.
       cancelled = true;
     };
+  }, [activeJdModal]);
+
+  /* Escape closes the JD dialog (S23 A5): the standard dialog exit, and the only one a keyboard user
+     has without tabbing to Close. Window-level, because focus may still sit on the card that opened it. */
+  useEffect(() => {
+    // No listener while closed, so Escape keeps its meaning elsewhere on the page.
+    if (activeJdModal === null) return undefined;
+    // Named so the cleanup removes this exact handler.
+    const closeOnEscape = (e: KeyboardEvent) => {
+      // Only Escape; every other key belongs to the page.
+      if (e.key === 'Escape') setActiveJdModal(null);
+    };
+    // Subscribed while the dialog is open.
+    window.addEventListener('keydown', closeOnEscape);
+    // Removed on close or unmount, so handlers never stack.
+    return () => window.removeEventListener('keydown', closeOnEscape);
   }, [activeJdModal]);
 
   /* Evaluate each job against Tech constraint and Filter Cascade */
@@ -1232,6 +1251,19 @@ export function DiscoveredJobsPage(): ReactElement {
                 <div
                   className="job-card__description"
                   onClick={() => setActiveJdModal(job)}
+                  /* Announced as a button, since activating it opens the JD dialog (S23 A3). */
+                  role="button"
+                  /* In the tab order, so a keyboard user can reach it; base.css's [tabindex] focus ring shows it. */
+                  tabIndex={0}
+                  /* Enter and Space activate it, the button contract; preventDefault stops Space scrolling the page. */
+                  onKeyDown={(e) => {
+                    // Every other key keeps its meaning.
+                    if (e.key !== 'Enter' && e.key !== ' ') return;
+                    // No scroll on Space, no stray default on Enter.
+                    e.preventDefault();
+                    // Same action as the click.
+                    setActiveJdModal(job);
+                  }}
                   title="Click to view full job description"
                 >
                   {/* Plain text first, THEN slice: slicing raw HTML could cut a tag in half and leave entities visible. */}
@@ -1365,14 +1397,25 @@ export function DiscoveredJobsPage(): ReactElement {
         <div
           className="jd-modal-backdrop"
           onClick={() => setActiveJdModal(null)}
-          role="dialog"
-          aria-modal="true"
         >
-          <div className="jd-modal" onClick={(e) => e.stopPropagation()}>
+          {/* The dialog role lives on the panel, not the backdrop (S23 A5), so the dialog's box is the
+              content a screen reader reads, named by the job title below. */}
+          <div
+            className="jd-modal"
+            /* Announced as a dialog. */
+            role="dialog"
+            /* Modal: the page behind is inert to assistive tech while it is open. */
+            aria-modal="true"
+            /* Named by the job title heading, so the dialog announces which job it shows. */
+            aria-labelledby={jdTitleId}
+            /* A click inside the panel must not reach the backdrop's close. */
+            onClick={(e) => e.stopPropagation()}
+          >
             <header className="jd-modal__header">
               <div>
                 <span className="job-card__company">{activeJdModal.company_name}</span>
-                <h2 className="job-card__title">{activeJdModal.title}</h2>
+                {/* The id the dialog's aria-labelledby points at. */}
+                <h2 className="job-card__title" id={jdTitleId}>{activeJdModal.title}</h2>
               </div>
               <button
                 type="button"

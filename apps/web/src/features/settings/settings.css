@@ -993,8 +993,10 @@
 }
 
 .badge-status--active {
-  background: light-dark(rgba(22, 163, 74, 0.08), rgba(34, 197, 94, 0.12));
-  color: light-dark(#15803d, #4ade80);
+  /* Tokens, not copied literals, so a retune of the traced family reaches this badge (S23 K2). */
+  background: var(--traced-wash);
+  /* The traced ink, same value the literal spelled out. */
+  color: var(--traced);
   border: 1px solid light-dark(rgba(22, 163, 74, 0.22), rgba(34, 197, 94, 0.25));
 }
 
@@ -1056,7 +1058,8 @@
 
 .watchlist-feedback--success {
   background: var(--traced-wash);
-  color: var(--traced-ink);
+  /* --traced: the success ink. A byte-identical duplicate ink token was removed (S23 K14). */
+  color: var(--traced);
   border: 1px solid var(--traced-edge);
 }
 
@@ -2141,12 +2144,8 @@
   border: 1px solid var(--rule-strong);
   border-radius: var(--radius-control);
   color: var(--text-primary);
-  outline: none;
-}
-
-.answer-bank__input:focus {
-  border-color: var(--accent);
-  box-shadow: 0 0 0 2px rgba(79, 70, 229, 0.15);
+  /* No outline:none and no :focus rule here (S23 A1): the global :where(...):focus-visible
+     double ring in base.css is the focus cue. A local faint 2px shadow used to replace it. */
 }
 
 .answer-bank__textarea {
@@ -2160,12 +2159,7 @@
   color: var(--text-primary);
   resize: vertical;
   min-height: 80px;
-  outline: none;
-}
-
-.answer-bank__textarea:focus {
-  border-color: var(--accent);
-  box-shadow: 0 0 0 2px rgba(79, 70, 229, 0.15);
+  /* Focus comes from the global ring in base.css, same as .answer-bank__input (S23 A1). */
 }
 
 .answer-bank__quick-pills {

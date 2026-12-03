@@ -1,5 +1,6 @@
 // useEffect + useRef drive the elapsed-time ticker (pending S, 2026-11-21).
-import { useEffect, useRef, useState } from 'react';
+// useId names the dialog by its heading (S23 A4).
+import { useEffect, useId, useRef, useState } from 'react';
 import type { ReactElement } from 'react';
 
 // The browser's own give-up limit, so the running note can say when it stops waiting (pending S).
@@ -137,6 +138,26 @@ export function DiscoveryModal({
     return () => clearInterval(timer);
   }, [running]);
 
+  // The heading's id, so aria-labelledby names the dialog by its title (S23 A4).
+  const titleId = useId();
+
+  /* Escape closes the modal, but only when idle (S23 A4): the same rule that hides the close button and
+     disables the backdrop mid-scan, so a running scan never disappears from view. Window-level, because
+     focus stays on the page button that opened the modal. */
+  useEffect(() => {
+    // Mid-scan: no listener, so Escape cannot close what the close button cannot.
+    if (running) return undefined;
+    // Named so the cleanup removes this exact handler.
+    const closeOnEscape = (e: KeyboardEvent) => {
+      // Only Escape; every other key keeps its meaning.
+      if (e.key === 'Escape') onClose();
+    };
+    // Subscribed while idle.
+    window.addEventListener('keydown', closeOnEscape);
+    // Removed when a scan starts or the modal unmounts, so handlers never stack.
+    return () => window.removeEventListener('keydown', closeOnEscape);
+  }, [running, onClose]);
+
   // Watchlist only: remote mode renders no start button, so this is never reached for it.
   const handleStart = async () => {
     // Locks the close button and backdrop while the scan writes.
@@ -170,11 +191,23 @@ export function DiscoveryModal({
 
   return (
     <div className="discovery-backdrop" onClick={running ? undefined : onClose}>
-      <div className="discovery-modal" onClick={(e) => e.stopPropagation()}>
+      {/* A labelled modal dialog (S23 A4), so a screen reader announces what opened. */}
+      <div
+        className="discovery-modal"
+        /* Announced as a dialog. */
+        role="dialog"
+        /* Modal: the page behind is inert to assistive tech while it is open. */
+        aria-modal="true"
+        /* Named by the title heading below. */
+        aria-labelledby={titleId}
+        /* A click inside must not reach the backdrop's close. */
+        onClick={(e) => e.stopPropagation()}
+      >
         <header className="discovery-modal__header">
           <div className="discovery-modal__title-group">
             <div>
-              <h2 className="discovery-modal__title">
+              {/* The id the dialog's aria-labelledby points at. */}
+              <h2 className="discovery-modal__title" id={titleId}>
                 {/* "Daily" in the title, so nobody waits for a scan that will not start. */}
                 {isRemote ? 'Remote Feeds: Daily Scout' : 'Scan Watchlist ATS Boards'}
               </h2>

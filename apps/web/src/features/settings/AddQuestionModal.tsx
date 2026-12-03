@@ -10,6 +10,8 @@ import type { FormEvent, ReactElement } from 'react';
 
 import type { AnswerType } from '../../data/contract';
 import type { BankQuestion, QuestionCategory } from './answerBankStore';
+// The shared Yes/No pair: aria-pressed plus a visible mark, not colour alone (S23 A7).
+import { BoolToggle } from './BoolToggle';
 
 import './settings.css';
 
@@ -245,22 +247,8 @@ export function AddQuestionModal({ isOpen, onClose, onAdd }: AddQuestionModalPro
               </label>
 
               {type === 'boolean' ? (
-                <div className="answer-bank__bool-group">
-                  <button
-                    type="button"
-                    className={`answer-bank__bool-btn ${value === true ? 'answer-bank__bool-btn--active-yes' : ''}`}
-                    onClick={() => setValue(true)}
-                  >
-                    Yes (True)
-                  </button>
-                  <button
-                    type="button"
-                    className={`answer-bank__bool-btn ${value === false ? 'answer-bank__bool-btn--active-no' : ''}`}
-                    onClick={() => setValue(false)}
-                  >
-                    No (False)
-                  </button>
-                </div>
+                // Same component as the answer bank table, so both places announce the state the same way.
+                <BoolToggle value={value} onChange={setValue} />
               ) : type === 'number' ? (
                 <input
                   type="number"
