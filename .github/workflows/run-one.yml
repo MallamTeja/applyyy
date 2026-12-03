@@ -6,18 +6,39 @@
 # the human approval gate (constraint #15) and the human Submit click are untouched.
 name: applyy run one application
 
-# Manual trigger only: a scheduled or push-triggered run would spend Gemini calls
-# on whatever row someone last typed, which nobody would be watching.
+# TWO MODES, never "the whole queue":
+#   1. Dispatch with an id: one row through matcher -> tailor -> auditor (the original behaviour).
+#   2. STALLED-ROW RESUME (orch round 4, 2026-11-23): the schedule, or a dispatch with resume_stalled=true, finishes
+#      rows Teja ALREADY started that stalled > 6 h at scored/tailored/audit_* (tailor + auditor only; the matcher is
+#      never called, so scouted rows still stop at Ready to tailor per Teja 2026-11-18 21:45). Why and the "started"
+#      discriminator: worker/src/cli/run-one.ts (selectStalled). Live trigger: 957991ec, 8a6bc0d6, e2588ebc stranded
+#      on 11-20/21 by a Gemini timeout, a stopped browser chain and a reaped tailor run.
+# A schedule never runs mode 1: an id typed once must not be re-spent on every tick.
 on:
+  # THREE slots a day, off the hour: GitHub cron is best-effort (11-20..23: scout.yml ran 3-4 of its 10 daily slots,
+  # postscreen-drain started up to 10.6 h late), so redundancy keeps a stalled row from waiting days. Each run is
+  # idempotent (only rows stalled > 6 h, capped at 5), so a slot that fires late or twice costs nothing extra.
+  schedule:
+    - cron: '23 3,11,19 * * *'
   workflow_dispatch:
-    # The one input: which application row to advance.
+    # The inputs: an id for mode 1, or the resume switch for mode 2 (the validate step refuses both or neither).
     inputs:
-      # Required, so a dispatch with no id cannot fall back to "the whole queue".
+      # Optional since round 4 (resume mode carries no id); a dispatch with neither is still refused below.
       application_id:
         # Shown in the Actions UI so the dispatcher knows what to paste.
-        description: 'applications.id (uuid) to push through matcher -> tailor -> auditor'
-        # A missing id is refused by GitHub before the job even starts.
-        required: true
+        description: 'applications.id (uuid) to push through matcher -> tailor -> auditor (leave empty with resume_stalled)'
+        # Not required by GitHub; the validate step enforces "id XOR resume".
+        required: false
+        # Empty by default, so resume dispatches need no placeholder.
+        default: ''
+      # Mode 2 on demand: lets the orch prove the scheduled path without waiting for GitHub's cron.
+      resume_stalled:
+        # Shown in the Actions UI.
+        description: 'Resume rows Teja started that stalled > 6 h (tailor + auditor only; no id)'
+        # A checkbox.
+        type: boolean
+        # Off, so a plain dispatch stays the one-row mode.
+        default: false
 
 # Read-only token: the job talks to Supabase with its own credentials and never
 # needs to write to the repository.
@@ -28,8 +49,9 @@ permissions:
 # One run per application at a time: two concurrent runs on the same row would
 # race the status guard and waste Gemini calls on a row the other run moves.
 concurrency:
-  # Keyed on the input so different rows can still run side by side.
-  group: run-one-${{ inputs.application_id }}
+  # Keyed on the input so different rows can still run side by side; every resume run shares one group, so two
+  # resume ticks never overlap on the same stalled rows.
+  group: run-one-${{ inputs.application_id || 'resume-stalled' }}
   # Never cancel a run midway: a half-advanced row is worse than a queued run.
   cancel-in-progress: false
 
@@ -39,9 +61,9 @@ jobs:
   run-one:
     # Same runner image as apply.yml, so behaviour matches the scheduled applier.
     runs-on: ubuntu-latest
-    # Three edge-function calls plus install; 15 minutes is generous and still
-    # caps a hung Gemini call well under the 2,000-minute monthly budget.
-    timeout-minutes: 15
+    # Install plus up to 5 resumed rows x (tailor <= ~2 min incl. retries + auditor); the 11-20 tailor that failed took
+    # 116 s. 30 minutes covers the cap and still bounds a hung Gemini call within the monthly budget.
+    timeout-minutes: 30
     # ONLY the non-secret input lives at job level. The credentials are scoped to
     # the single step that needs them (the last one), so the third-party setup
     # action and every package install/postinstall script never see the password.
@@ -49,13 +71,23 @@ jobs:
       # Passed through env, NOT interpolated into a run: line, so a crafted input
       # cannot inject shell (the classic workflow_dispatch injection).
       APPLICATION_ID: ${{ inputs.application_id }}
+      # "true" for every scheduled run and for a dispatch with the box ticked; "false" otherwise. Env, not interpolated
+      # into a script, for the same injection reason as the id.
+      RESUME_STALLED: ${{ github.event_name == 'schedule' || inputs.resume_stalled == true }}
     # Steps run top to bottom; any failure stops the job.
     steps:
       # Refuse a malformed id before spending an install: the edge functions also
       # 400 on it, but failing here is cheaper and clearer.
-      - name: Validate application_id is a UUID
+      - name: Validate the mode (an id XOR resume_stalled)
         # Strict shape check; anything else exits 1 (never "fall back to the queue").
         run: |
+          # Resume mode: no id may ride along (ambiguous), and nothing else to check.
+          if [ "$RESUME_STALLED" = "true" ]; then
+            # Both given: refuse rather than guess which was meant.
+            if [ -n "$APPLICATION_ID" ]; then echo "give an application_id OR resume_stalled, not both." >&2; exit 1; fi
+            # Valid resume request.
+            exit 0
+          fi
           # Lowercase-or-uppercase hex UUID, 8-4-4-4-12, nothing before or after.
           if ! printf '%s' "$APPLICATION_ID" | grep -Eq '^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$'; then
             # Explain the refusal in the log, then fail the job.
@@ -98,11 +130,15 @@ jobs:
         env:
           # Skips any Playwright browser download during install.
           PLAYWRIGHT_SKIP_BROWSER_DOWNLOAD: '1'
-      # The actual work: matcher -> tailor -> auditor for one row, stopping at the
-      # first step that fails or does not advance it (see run-one.ts).
-      - name: Run matcher -> tailor -> auditor for the application
-        # The id comes from env, never from ${{ }} inside the script text.
-        run: node worker/src/cli/run-one.ts --id "$APPLICATION_ID"
+      # The actual work: one row by id (matcher -> tailor -> auditor), or the stalled-row resume (tailor -> auditor
+      # only), stopping each row at the first step that fails or does not advance it (see run-one.ts).
+      - name: Run one application, or resume stalled rows
+        # The id and the mode come from env, never from ${{ }} inside the script text.
+        run: |
+          # Mode 2: no id; the CLI selects the rows itself.
+          if [ "$RESUME_STALLED" = "true" ]; then node worker/src/cli/run-one.ts --resume-stalled; exit $?; fi
+          # Mode 1: the validated id.
+          node worker/src/cli/run-one.ts --id "$APPLICATION_ID"
         # Credentials exist ONLY for this step: the names run-one.ts reads.
         env:
           # Public project URL, stored as a secret only for parity with apply.yml.

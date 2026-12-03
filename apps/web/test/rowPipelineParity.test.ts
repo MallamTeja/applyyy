@@ -69,7 +69,9 @@ async function runBoth(start: string, script: Script) {
     readStatus: async () => w.read(),
     // Log text is not part of the contract.
     log: () => {},
-  });
+    // run-one now takes its chain explicitly (steps is required, so the matcher is never a default); the
+    // full STEPS chain is the like-for-like comparison with PASSED_FILTERS_STEPS below.
+  }, STEPS);
   // The browser engine, with an identical fresh row.
   const b = makeWorld();
   // Events collected so a test can assert per-step phases.
@@ -142,7 +144,8 @@ describe('rowPipeline parity with worker/src/cli/run-one.ts', () => {
           return async () => (reads++ === 0 ? 'passed_filters' : 'dropped_filter');
         })(),
         log: () => {},
-      });
+        // The full chain, so the matcher (whose body is under test) runs first, as in the browser engine.
+      }, STEPS);
       // completed:false here can only mean their body check fired.
       assert.equal(bodyReportsFailure(body), !theirs.completed, JSON.stringify(body));
     }
