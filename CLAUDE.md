@@ -193,6 +193,9 @@ robots rules"; a null-check passes `'{}'`.)
   `BEFORE UPDATE` (the transition graph), `guard_status_insert` (inserts only at
   `discovered|passed_filters|dropped_filter`) and `guard_tailored_profile_freeze`
   (`tailored_profile` is writable only at `scored|audit_flagged|awaiting_approval`).
+  **A move to `dropped_filter` must carry a non-blank `p_detail.reason` (or `drop_reason`)** since migration
+  `20261203210000` (live 2026-12-04): without one the RPC refuses with 22023. That includes hand-run SQL.
+  CHECK `applications_dropped_has_reason` keeps the column filled.
 - **`application_events` is append-only** (forbid update/delete). A correction is a
   compensating event, never a cleanup. Aggregate what the data says. Never template a retraction.
 - **`auth.uid()` is NULL inside a migration.** Carry `user_id` from the source row.
