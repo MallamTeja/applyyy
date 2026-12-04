@@ -289,6 +289,13 @@ export const AGENT_NAMES = [
   'job_link_intake',
   /** The resume-assist edge function (the AI resume editor), unmeasured for the same reason. Same migration, second value. */
   'resume_assist',
+  /**
+   * The jd-refetch workflow (.github/workflows/jd-refetch.yml, the no-description drain). It ran with
+   * no agent_runs row until 2026-12-03, so a late or dropped GitHub cron slot was invisible on the
+   * Health page. One row per workflow run, written by the workflow's script, never per edge call.
+   * Appended last, matching migration 20261203211000.
+   */
+  'jd_refetch',
 ] as const;
 /** Union of every legal agent identity. */
 export type AgentName = (typeof AGENT_NAMES)[number];

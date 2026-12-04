@@ -36,6 +36,8 @@ const WORKFLOWS = new URL("../../../.github/workflows/", import.meta.url);
 const YML = readFileSync(new URL("jd-refetch.yml", WORKFLOWS), "utf8").replace(/\r\n/g, "\n");
 // The ATS scout, whose `name:` the workflow_run trigger must match exactly.
 const SCOUT = readFileSync(new URL("scout.yml", WORKFLOWS), "utf8").replace(/\r\n/g, "\n");
+// The remote-feeds scout, the second job-inserting scout (H3, 2026-12-03): its `name:` must be listed too.
+const SCOUT_REMOTE = readFileSync(new URL("scout-remote.yml", WORKFLOWS), "utf8").replace(/\r\n/g, "\n");
 
 // The file's lines with full-line comments dropped, so a comment can never be read as config.
 function codeLines(yaml: string): string[] {
@@ -80,8 +82,14 @@ function extractScript(yaml: string): string {
 // One scripted answer of the fake jd-refetch function.
 type Answer = { kind: string; id: string | null; extra?: Record<string, unknown> };
 
-// What a run did: its exit code, stdout, the GITHUB_OUTPUT lines and every skip_ids list it sent.
-type RunResult = { code: number; stdout: string; outputs: Record<string, string>; skipLists: string[][] };
+// One request the script sent to PostgREST's agent_runs (the run row), as the fake saw it.
+type RestCall = { method: string; url: string; body: Record<string, unknown> };
+
+// What a run did: its exit code, stdout, the GITHUB_OUTPUT lines, every skip_ids list it sent and every run-row call.
+type RunResult = { code: number; stdout: string; outputs: Record<string, string>; skipLists: string[][]; rest: RestCall[] };
+
+// How the fake answers the run-row insert and the function: 201 with an id by default; a test can refuse either.
+type FakeOptions = { insertStatus?: number; functionStatus?: number };
 
 // A uuid for row n, the only id shape the script and the function accept.
 function uuid(n: number): string {
@@ -90,9 +98,11 @@ function uuid(n: number): string {
 }
 
 // Run the extracted script against a fake Supabase that answers `answers` in order (then "none").
-async function runScript(answers: Answer[], env: Record<string, string>): Promise<RunResult> {
+async function runScript(answers: Answer[], env: Record<string, string>, opts: FakeOptions = {}): Promise<RunResult> {
   // Every skip_ids body the script sent, in call order.
   const skipLists: string[][] = [];
+  // Every agent_runs request, in call order.
+  const rest: RestCall[] = [];
   // The next scripted answer.
   let next = 0;
   // The fake: the password grant and the function, nothing else.
@@ -107,6 +117,31 @@ async function runScript(answers: Answer[], env: Record<string, string>): Promis
       if (req.url?.startsWith("/auth/v1/token")) {
         // 200 with the one field the script reads.
         res.writeHead(200, { "content-type": "application/json" }).end(JSON.stringify({ access_token: "t" }));
+        // Done with this request.
+        return;
+      }
+      // The run row: record the call, then answer as PostgREST does.
+      if (req.url?.startsWith("/rest/v1/agent_runs")) {
+        // Kept for the assertions; the script always sends a JSON body.
+        rest.push({ method: req.method ?? "", url: req.url, body: JSON.parse(raw) as Record<string, unknown> });
+        // The insert: one-element array on 201, or the test's refusal (e.g. the enum value not pushed yet).
+        if (req.method === "POST") {
+          // 201 unless the test refuses the insert.
+          const status = opts.insertStatus ?? 201;
+          // 201 carries the row; anything else carries the error body PostgREST sends for an unknown enum value.
+          res.writeHead(status, { "content-type": "application/json" }).end(status === 201 ? JSON.stringify([{ id: "run-1" }]) : JSON.stringify({ code: "22P02", message: "invalid input value for enum agent_name" }));
+          // Done with this request.
+          return;
+        }
+        // The close: a minimal PATCH answers 204 with no body.
+        res.writeHead(204).end();
+        // Done with this request.
+        return;
+      }
+      // A test that wants the function itself to fail as a whole.
+      if (opts.functionStatus !== undefined) {
+        // Plain-text error, as a crashed function answers.
+        res.writeHead(opts.functionStatus).end("boom");
         // Done with this request.
         return;
       }
@@ -169,7 +204,7 @@ async function runScript(answers: Answer[], env: Record<string, string>): Promis
       .map((l) => [l.slice(0, l.indexOf("=")), l.slice(l.indexOf("=") + 1)]),
   );
   // Everything the assertions need.
-  return { code, stdout, outputs, skipLists };
+  return { code, stdout, outputs, skipLists, rest };
 }
 
 // n answers of one kind, ids starting at `from`.
@@ -276,7 +311,7 @@ test("malformed inputs are refused, never read as a default", async () => {
   assert.equal(badDepth.code, 1);
 });
 
-test("triggers: three cron slots, workflow_run after the ATS scout by its exact name, and dispatch inputs", () => {
+test("triggers: three cron slots, workflow_run after BOTH job-inserting scouts by exact name, and dispatch inputs", () => {
   // The `on:` block, comments dropped.
   const on = block(codeLines(YML), "on:");
   // Trigger names at two spaces.
@@ -285,12 +320,20 @@ test("triggers: three cron slots, workflow_run after the ATS scout by its exact 
   assert.deepEqual(keys.sort(), ["schedule", "workflow_dispatch", "workflow_run"]);
   // The three slots.
   assert.ok(on.includes("    - cron: '7 5,13,21 * * *'"), "three daily slots");
-  // scout.yml's real name, read from the file, so a rename there turns this red.
+  // Each scout's real name, read from its file, so a rename there turns this red.
   const scoutName = /^name: (.+)$/m.exec(SCOUT)?.[1];
-  // The anchor must exist.
-  assert.ok(scoutName, "scout.yml has a name");
-  // workflow_run matches by name.
-  assert.ok(on.includes(`    workflows: ['${scoutName}']`), `workflow_run names ${scoutName}`);
+  // Same for the remote-feeds scout.
+  const remoteName = /^name: (.+)$/m.exec(SCOUT_REMOTE)?.[1];
+  // The anchors must exist, or the comparison below would compare against undefined.
+  assert.ok(scoutName && remoteName, "both scouts have a name");
+  // The workflow_run block itself, asserted present (block() throws when the header is gone).
+  const run = block(on, "  workflow_run:");
+  // workflow_run matches by name: exactly these two, in this order, nothing else (scout-ats-daily inserts no jobs).
+  assert.deepEqual(run.filter((l) => l.trim().startsWith("workflows:")), [`    workflows: ['${scoutName}', '${remoteName}']`]);
+  // Any conclusion, so a red scout that saved thin rows still starts the drain.
+  assert.ok(run.includes("    types: [completed]"), "types: [completed]");
+  // Scout runs on main only: workflow_run otherwise fires for a scout run on ANY branch.
+  assert.deepEqual(run.filter((l) => l.trim().startsWith("branches:")), ["    branches: [main]"]);
   // The chain's two inputs exist.
   assert.ok(on.some((l) => l.trim() === "chain_depth:") && on.some((l) => l.trim() === "carry_skip_ids:"), "chain inputs");
 });
@@ -310,4 +353,86 @@ test("permissions: actions: write ONLY on the redispatch job, which passes the v
   assert.ok(job!.includes('gh workflow run jd-refetch.yml --ref main --repo "$REPO" -f chain_depth="$NEXT_DEPTH" -f carry_skip_ids="$CARRY"'), "dispatch line");
   // The refetch job exposes the three outputs.
   for (const name of ["redispatch", "next_depth", "carry_skip_ids"]) assert.ok(head!.includes(`${name}: \${{ steps.refetch.outputs.${name} }}`), name);
+});
+
+test("concurrency: one fixed group for every trigger, queued not cancelled, so overlapping scouts never double-run", () => {
+  // The top-level block, comments dropped (block() throws when it is gone).
+  const c = block(codeLines(YML), "concurrency:");
+  // Exactly the fixed key and no cancel: a running drain is never killed mid-row.
+  assert.deepEqual(c, ["  group: applyy-jd-refetch", "  cancel-in-progress: false"]);
+});
+
+test("run row: ONE agent_runs row per run, opened as jd_refetch/running and closed with counters", async () => {
+  // Cap 3: one dropped (progress), one still thin, one row error.
+  const r = await runScript(
+    [{ kind: "dropped", id: uuid(1), extra: { code: "c", reason: "r" } }, { kind: "still_thin", id: uuid(2), extra: { reason: "x" } }, { kind: "error", id: uuid(3), extra: { message: "m" } }],
+    { MAX_ROWS: "3" },
+  );
+  // Red because of the row error, as before.
+  assert.equal(r.code, 1, r.stdout);
+  // Exactly one insert and one close: not one per function call.
+  assert.deepEqual(r.rest.map((c) => c.method), ["POST", "PATCH"]);
+  // The insert, as the fake saw it.
+  const open = r.rest[0]!;
+  // Its own identity, never a borrowed one.
+  assert.equal(open.body.agent, "jd_refetch");
+  // Opened before work.
+  assert.equal(open.body.status, "running");
+  // A real ISO time, never a placeholder.
+  assert.ok(typeof open.body.started_at === "string" && !Number.isNaN(Date.parse(open.body.started_at)), "started_at");
+  // The close, as the fake saw it.
+  const close = r.rest[1]!;
+  // PostgREST filter on the id the insert returned.
+  assert.equal(close.url, "/rest/v1/agent_runs?id=eq.run-1");
+  // 3 tried, 1 moved out, 1 error: 'failed', matching the red exit.
+  assert.equal(close.body.status, "failed");
+  // Rows tried this run.
+  assert.equal(close.body.rows_in, 3);
+  // Rows moved out of passed_filters.
+  assert.equal(close.body.rows_out, 1);
+  // Row errors.
+  assert.equal(close.body.error_count, 1);
+  // A real finish time.
+  assert.ok(typeof close.body.finished_at === "string" && !Number.isNaN(Date.parse(close.body.finished_at)), "finished_at");
+});
+
+test("run row: a clean run closes as succeeded with zero errors", async () => {
+  // Two progress rows, then none.
+  const r = await runScript(many(2, "dropped"), {});
+  // Green.
+  assert.equal(r.code, 0, r.stdout);
+  // The close's verdict.
+  const close = r.rest.find((c) => c.method === "PATCH");
+  // Present, or the row would sit at running until the reaper.
+  assert.ok(close, "closed");
+  // Succeeded, both rows counted, no error detail.
+  assert.deepEqual([close.body.status, close.body.rows_in, close.body.rows_out, close.body.error_count, close.body.error_detail], ["succeeded", 2, 2, 0, null]);
+});
+
+test("run row: a refused insert (enum value not pushed yet) is logged and the drain still runs green", async () => {
+  // The insert is refused the way PostgREST refuses an unknown enum value.
+  const r = await runScript(many(2, "dropped"), {}, { insertStatus: 400 });
+  // Telemetry never fails the run.
+  assert.equal(r.code, 0, r.stdout);
+  // The work still happened: the verdict was written.
+  assert.equal(r.outputs.redispatch, "false");
+  // The failure is visible in the log.
+  assert.match(r.stdout, /::warning::agent_runs insert failed \(HTTP 400\)/);
+  // With no row there is nothing to close.
+  assert.deepEqual(r.rest.map((c) => c.method), ["POST"]);
+});
+
+test("run row: a function failing as a whole closes the row as failed instead of leaving it to the reaper", async () => {
+  // The function answers 500.
+  const r = await runScript([], {}, { functionStatus: 500 });
+  // Red, as before.
+  assert.equal(r.code, 1, r.stdout);
+  // The close, which must exist.
+  const close = r.rest.find((c) => c.method === "PATCH");
+  // Present.
+  assert.ok(close, "closed");
+  // Failed.
+  assert.equal(close.body.status, "failed");
+  // The reason the Health page shows.
+  assert.match(String(close.body.error_detail), /jd-refetch HTTP 500/);
 });

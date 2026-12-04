@@ -23,11 +23,26 @@ on:
   # carries none and the detail fill is capped at 40 reads a run), so the drain starts when the scout ends
   # instead of waiting for a cron slot (Teja 2026-10-24: "automate, don't hand-dispatch"). pg_cron is NOT the
   # answer here: Teja ruled 2026-10-09 "no cron" in the database (docs/product/decisions-and-rulings.md:48).
+  # H3 (2026-12-03): EVERY scout that inserts jobs triggers it, not only the ATS scout. GitHub started this file's own
+  # cron slots 8-22 h late, so the three slots (8 h apart) merged into ~1 run a day; the scouts run far more often
+  # (scout.yml has 10 slots), so chaining off their completion gives the drain several real starts a day.
+  # scout-ats-daily.yml is NOT listed: it runs scout-ats in liveness-only mode, which inserts no jobs (its header says
+  # "no jobs/applications upserts"), so it never creates a thin row to drain.
+  # Only THIS file must be on the default branch for workflow_run to fire; the triggering scout run may be on any
+  # branch. `branches: [main]` below limits it to scout runs on main.
   workflow_run:
-    # Must equal scout.yml's `name:` exactly; GitHub matches workflow_run by name (pinned by workflow.test.ts).
-    workflows: ['applyy scout (ats discovery)']
-    # Any conclusion: a red scout run may still have saved thin rows.
+    # Each must equal that file's `name:` line exactly; GitHub matches workflow_run by NAME, not by file
+    # (workflow.test.ts reads both names from the files, so a rename there turns the test red).
+    # scout.yml: ATS discovery; saves Workday rows with no JD (list endpoint carries none, detail fill capped).
+    # scout-remote.yml: RemoteOK / Jobicy / Arbeitnow; a feed row can arrive with a short or empty description.
+    workflows: ['applyy scout (ats discovery)', 'applyy scout (remote feeds)']
+    # `completed` = any conclusion, on purpose: a red scout run may still have saved thin rows before it failed,
+    # and the refetch is independent of the scout (it reads only passed_filters rows whose JD is still thin). A run
+    # with nothing to do costs ~10 s and no Gemini call, so running after a failed scout is cheap and never wrong.
     types: [completed]
+    # Scout runs on main only: a scout dispatched on a feature branch (testing branch code) must not start a
+    # production drain (live rows, the app user's secrets) just because untested branch code finished.
+    branches: [main]
   # By hand, or by this workflow's own redispatch job (the chain below).
   workflow_dispatch:
     inputs:
@@ -51,7 +66,11 @@ on:
 permissions:
   contents: read
 
-# One run at a time; an overlapping run waits instead of racing for the same rows.
+# One run at a time; an overlapping run waits instead of racing for the same rows. One FIXED group for every
+# trigger (cron, both scouts' workflow_run, dispatch and the chain's redispatch), so two scouts finishing together
+# never double-run. GitHub keeps at most ONE pending run per group: a newer pending run replaces an older pending
+# one. That is acceptable here because every run is idempotent; the cost is that a pending chain link replaced by a
+# workflow_run start loses its carry_skip_ids and depth and begins a fresh chain (depth 0) instead.
 concurrency:
   group: applyy-jd-refetch
   cancel-in-progress: false
@@ -119,14 +138,82 @@ jobs:
           const PROGRESS = new Set(['closed', 'dropped', 'pipeline_started']);
           // The seven outcome kinds handler.ts returns, plus 'none'. An unknown kind is a contract break.
           const KINDS = new Set(['closed', 'retry_later', 'still_thin', 'dropped', 'pipeline_started', 'skipped_stale', 'error', 'none']);
+          // The password grant, never fatal: '' plus the HTTP status on any failure, so the telemetry close below can
+          // use it without a failed sign-in killing a run that already did its work. A network throw reads as status 0.
+          async function tryToken() {
+            // The app user's session; the edge function and agent_runs RLS both need this user's JWT.
+            const res = await fetch(`${base}/auth/v1/token?grant_type=password`, { method: 'POST', headers: { apikey: anonKey, 'content-type': 'application/json' }, body: JSON.stringify({ email, password }) }).catch(() => null);
+            // A body that is not JSON is no token, never a crash.
+            const body = res ? await res.json().catch(() => null) : null;
+            // Only a non-empty string is a token; any other shape is a failed sign-in.
+            const token = typeof body?.access_token === 'string' ? body.access_token : '';
+            // A 200 without a token is still a failure.
+            return { token: res?.status === 200 ? token : '', status: res?.status ?? 0 };
+          }
+          // The run's agent_runs row id (H3, 2026-12-03): ONE row per workflow run, opened here and not in the edge
+          // function, because the function runs once per ROW (up to 30 calls a run) and would log 30 "runs".
+          // Undefined until opened, and stays undefined when the insert failed; closeRun then does nothing.
+          let runId;
+          // Opens the row as 'running' before any work, so a run that dies mid-way leaves a visible stuck row (the
+          // reaper agent_runs_reap_stale_on_start closes rows older than 6 h; a run is at most 75 min).
+          // Telemetry never fails the drain: a refused insert (e.g. before migration 20261203211000 adds
+          // 'jd_refetch' to agent_name) is logged as a warning and the run goes on without a row.
+          async function openRun(token) {
+            // user_id defaults to auth.uid() and RLS is owner-only, so the app user's JWT is all the insert needs.
+            const res = await fetch(`${base}/rest/v1/agent_runs?select=id`, { method: 'POST', headers: { apikey: anonKey, authorization: `Bearer ${token}`, 'content-type': 'application/json', prefer: 'return=representation' }, body: JSON.stringify({ agent: 'jd_refetch', status: 'running', started_at: new Date().toISOString() }) }).catch((e) => ({ status: 0, text: async () => String(e) }));
+            // The body, read once for both the id and the warning.
+            const text = await res.text();
+            // PostgREST answers a single insert with a one-element array.
+            let rows = null;
+            // A non-JSON body is a failed insert, never a crash.
+            try { rows = JSON.parse(text); } catch { rows = null; }
+            // Shape check: 201 and exactly one row whose id is a string; anything else means no row to close.
+            const id = res.status === 201 && Array.isArray(rows) && rows.length === 1 && typeof rows[0]?.id === 'string' ? rows[0].id : undefined;
+            // Explains a run with no Health-page row.
+            if (id === undefined) console.log(`::warning::agent_runs insert failed (HTTP ${res.status}); continuing without telemetry: ${text.slice(0, 200)}`);
+            // Kept for closeRun.
+            runId = id;
+          }
+          // Closes the row with finish time, status and counters. Never throws and never fails the run: a failed
+          // close only leaves the row at 'running' for the reaper, which is logged.
+          async function closeRun(patch) {
+            // No row was opened: nothing to close.
+            if (runId === undefined) return;
+            // A fresh token: the run may have outlived the one-hour session it opened the row with.
+            const { token, status } = await tryToken();
+            // No session, no close; said loudly so a stuck row has an explanation.
+            if (token === '') { console.log(`::warning::agent_runs close skipped: sign-in HTTP ${status}`); return; }
+            // finished_at plus the caller's verdict; duration_ms is generated by the table from the timestamps.
+            const res = await fetch(`${base}/rest/v1/agent_runs?id=eq.${runId}`, { method: 'PATCH', headers: { apikey: anonKey, authorization: `Bearer ${token}`, 'content-type': 'application/json', prefer: 'return=minimal' }, body: JSON.stringify({ finished_at: new Date().toISOString(), ...patch }) }).catch(() => ({ status: 0 }));
+            // PostgREST answers a minimal PATCH with 204; anything else left the row open.
+            if (res.status !== 204) console.log(`::warning::agent_runs close failed: HTTP ${res.status}`);
+          }
+          // Every red exit after validation goes through here, so the run row is closed as 'failed' with the
+          // reason instead of waiting 6 h for the reaper. Before the row is open, closeRun is a no-op.
+          async function fail(message, counters = {}) {
+            // The runner's error annotation, as before.
+            console.log(`::error::${message}`);
+            // The reason lands in error_detail, so the Health page can say why.
+            await closeRun({ status: 'failed', error_count: 1, error_detail: message.slice(0, 500), ...counters });
+            // Red, without process.exit(): after fetches, process.exit with live keep-alive sockets crashed Node 24 on
+            // Windows (0xC0000409, the note at the end), which workflow.test.ts runs. exitCode + a promise that never
+            // settles stops the script here; Node then exits with code 1 once the idle sockets close (checked on Node 24:
+            // a set exitCode wins over the unsettled-top-level-await code 13).
+            process.exitCode = 1;
+            // Nothing after a fatal error may run (no verdict, so no chain link).
+            await new Promise(() => {});
+          }
           // A fresh session per call: a run can outlive a one-hour token.
           async function signIn() {
-            const res = await fetch(`${base}/auth/v1/token?grant_type=password`, { method: 'POST', headers: { apikey: anonKey, 'content-type': 'application/json' }, body: JSON.stringify({ email, password }) });
-            const body = await res.json().catch(() => null);
-            const token = typeof body?.access_token === 'string' ? body.access_token : '';
-            if (res.status !== 200 || token === '') { console.log(`::error::sign-in failed: HTTP ${res.status}`); process.exit(1); }
+            // The same grant, but fatal here: a function call without a session cannot work.
+            const { token, status } = await tryToken();
+            // Red, and the run row (if open) is closed as failed.
+            if (token === '') await fail(`sign-in failed: HTTP ${status}`);
+            // The session for this call.
             return token;
           }
+          // Open the run row first, with its own session, so even a run that fails on its first call is recorded.
+          await openRun(await signIn());
           // Gemini pacing after a pipeline start (matcher + tailor + auditor all call Gemini): 45 s, the
           // RPM window measured 2026-11-01.
           const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
@@ -139,22 +226,29 @@ jobs:
           let capHit = true;
           // Per-kind counts for the summary.
           const counts = Object.fromEntries([...KINDS].map((k) => [k, 0]));
+          // Row error messages for the run row (capped, so error_detail stays short).
+          const errorDetails = [];
           for (let i = 0; i < maxRows; i += 1) {
             const token = await signIn();
             const res = await fetch(`${base}/functions/v1/jd-refetch`, { method: 'POST', headers: { apikey: anonKey, authorization: `Bearer ${token}`, 'content-type': 'application/json' }, body: JSON.stringify({ skip_ids: tried }) });
             const text = await res.text();
-            // A non-200 is the function failing as a whole: stop red.
-            if (res.status !== 200) { console.log(`::error::jd-refetch HTTP ${res.status}: ${text.slice(0, 300)}`); process.exit(1); }
+            // A non-200 is the function failing as a whole: stop red (the run row closes as failed).
+            if (res.status !== 200) await fail(`jd-refetch HTTP ${res.status}: ${text.slice(0, 300)}`, { rows_in: tried.length - carried.length });
+            // Parsed below; a non-JSON body is a contract break.
             let body;
-            try { body = JSON.parse(text); } catch { console.log(`::error::non-JSON body: ${text.slice(0, 300)}`); process.exit(1); }
+            // Same red exit as above for a body that is not JSON.
+            try { body = JSON.parse(text); } catch { await fail(`non-JSON body: ${text.slice(0, 300)}`, { rows_in: tried.length - carried.length }); }
             // Shape check: status ok, a known kind, an id or null.
             const kind = body?.outcome?.kind;
-            if (body?.status !== 'ok' || !KINDS.has(kind) || !(body.application_id === null || typeof body.application_id === 'string')) { console.log(`::error::unexpected shape: ${text.slice(0, 300)}`); process.exit(1); }
+            // An unknown shape is never read as an outcome.
+            if (body?.status !== 'ok' || !KINDS.has(kind) || !(body.application_id === null || typeof body.application_id === 'string')) await fail(`unexpected shape: ${text.slice(0, 300)}`, { rows_in: tried.length - carried.length });
             counts[kind] += 1;
             console.log(`${body.application_id ?? '-'} ${kind} ${JSON.stringify(body.outcome)}`);
             // Nothing thin left.
             if (kind === 'none') { capHit = false; break; }
             if (kind === 'error') console.log(`::warning::row ${body.application_id}: ${body.outcome.message}`);
+            // The first few row errors, kept for the run row's error_detail.
+            if (kind === 'error' && errorDetails.length < 5) errorDetails.push(`${body.application_id}: ${String(body.outcome.message ?? '').slice(0, 200)}`);
             tried.push(body.application_id);
             // A row still at passed_filters rides along to the next link's skip list.
             if (!PROGRESS.has(kind)) noProgress.push(body.application_id);
@@ -177,6 +271,10 @@ jobs:
           const { appendFileSync } = await import('node:fs');
           // Read by the job's outputs: block and handed to the redispatch job.
           appendFileSync(process.env.GITHUB_OUTPUT, `redispatch=${redispatch}\nnext_depth=${depth + 1}\ncarry_skip_ids=${carry.join(',')}\n`);
+          // Close the run row AFTER the verdict is written, so a slow or failed close can never cut the chain.
+          // rows_in = rows this run tried (the carry is the previous link's); rows_out = rows moved out of
+          // passed_filters; a row error makes the run 'failed', matching the red exit below.
+          await closeRun({ status: counts.error > 0 ? 'failed' : 'succeeded', rows_in: tried.length - carried.length, rows_out: progress, error_count: counts.error, error_detail: errorDetails.length > 0 ? errorDetails.join(' | ') : null });
           // Row errors make the run red, so they are seen; every other kind is a normal day.
           // exitCode, not process.exit(): the run ends red once open sockets close, so stdout and GITHUB_OUTPUT
           // are flushed (process.exit with live keep-alive sockets crashed Node 24 on Windows, 0xC0000409).

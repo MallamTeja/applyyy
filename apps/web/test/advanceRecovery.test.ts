@@ -142,6 +142,13 @@ describe('buildRecoveryArgs', () => {
     // Migration 20261109180000 refuses a move to failed without p_detail.reason; the reason names the human decision.
     assert.deepEqual(args.p_detail, { source: 'health_recovery', from: 'applying', reason: 'human_marked_failed' });
   });
+
+  it('a move to dropped_filter carries reason human_abandoned, which migration 20261203210000 requires', () => {
+    // blocked_needs_human's "Drop (not worth finishing)" resolve.
+    const args = mod.buildRecoveryArgs({ ...MOVE, from: 'blocked_needs_human', to: 'dropped_filter' });
+    // The whole detail, so the reason is pinned and no other key rides along; the RPC copies it to drop_reason.
+    assert.deepEqual(args.p_detail, { source: 'health_recovery', from: 'blocked_needs_human', reason: 'human_abandoned' });
+  });
 });
 
 describe('advanceRecovery outcomes', () => {

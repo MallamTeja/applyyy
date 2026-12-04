@@ -89,9 +89,16 @@ describe('buildRejectArgs: the one write', () => {
       p_to_status: 'dropped_filter',
       // The only agent a browser may claim.
       p_agent: 'human',
-      // Lands on a 'note' event, so the log says why and from where.
-      p_detail: { reason: 'human_rejected', screen: 'discovered' },
+      // Lands on a 'note' event, so the log says why and from where; drop_reason fills applications.drop_reason.
+      p_detail: { reason: 'human_rejected', drop_reason: 'human_rejected', screen: 'discovered' },
     });
+  });
+
+  it('reject carries drop_reason human_rejected, which migration 20261203210000 requires on a drop', () => {
+    // The card Reject's detail alone, so this test names the one key the database now insists on.
+    const detail = mod.buildRejectArgs({ kind: 'reject', applicationId: ID, from: 'passed_filters' }).p_detail as Record<string, unknown>;
+    // Without it the column stays NULL, or (once the RPC refuses blanks) the reject fails with 22023.
+    assert.equal(detail.drop_reason, 'human_rejected');
   });
 
   it('undo sends the row back to the lane it was rejected from', () => {

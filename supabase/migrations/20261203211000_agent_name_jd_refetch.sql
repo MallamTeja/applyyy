@@ -1,0 +1,21 @@
+-- 20261203211000_agent_name_jd_refetch.sql: an agent identity for the jd-refetch workflow.
+--
+-- WHY THIS EXISTS. .github/workflows/jd-refetch.yml (the no-description drain, S8 2026-11-21) wrote
+-- no agent_runs row, so the Health page could not show whether it ran at all. GitHub starts this
+-- repo's scheduled workflows 8-22 h late and drops slots, so "did the drain run today" is exactly the
+-- silent death agent_runs exists to surface. The workflow's inline script now opens ONE run row per
+-- workflow run as 'jd_refetch' (not one per edge-function call: the function runs once per row, up to
+-- 30 calls a run, and 30 rows a run would read as 30 runs). Identities stay one-to-one with real
+-- agents, as for 'jobs_tombstone' (20261105201000) and 'scout_web' (20261109190000): borrowing
+-- another agent's name would let a live drain mask that agent's silence.
+--
+-- ITS OWN MIGRATION, ADD ONLY, NEVER USE: Postgres allows ADD VALUE inside a transaction but forbids
+-- USING the new value in the same transaction that added it. A migration file runs as one
+-- transaction, so nothing here (and nothing bundled with it) may write 'jd_refetch'. The workflow
+-- that writes it runs after this is pushed; until then its insert fails, is logged, and the run goes
+-- on (telemetry never fails the drain).
+--
+-- APPENDED LAST (no BEFORE/AFTER): Postgres orders an enum by declaration, and AGENT_NAMES in
+-- packages/shared-types/src/enums.ts must match that order (test/enum-parity.test.ts compares the
+-- sequences). `if not exists` makes a re-run a no-op.
+alter type public.agent_name add value if not exists 'jd_refetch';

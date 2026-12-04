@@ -56,7 +56,8 @@ export interface RejectMove {
 /* The event detail per kind. A Record over the closed union, so a new kind without a detail fails to compile. */
 const REJECT_DETAIL: Readonly<Record<RejectMove['kind'], Readonly<Record<string, string>>>> = {
   // The card's Reject: Teja's taste call on a live posting.
-  reject: { reason: 'human_rejected', screen: 'discovered' },
+  // drop_reason names the column it lands in (migration 20261203210000 reads drop_reason first, then reason).
+  reject: { reason: 'human_rejected', drop_reason: 'human_rejected', screen: 'discovered' },
   // The section's Reject: the posting closed; drop_reason names it the way the screener's drops are named.
   reject_closed: { reason: 'posting_closed', drop_reason: 'posting_closed', screen: 'discovered_gone' },
   // Undo of either: back to the lane.
@@ -72,7 +73,8 @@ export function buildRejectArgs(move: RejectMove): Record<string, unknown> {
     p_to_status: move.kind === 'undo' ? move.from : REJECTED_STATUS,
     // 'human' is the only agent a browser may honestly claim, and needs no agent key.
     p_agent: 'human',
-    // Written as a 'note' event (the RPC sets no drop_reason column), so the log says who, why and where.
+    // A reject's cause becomes applications.drop_reason (the RPC requires it since 20261203210000, refusing a drop
+    // without one); the whole detail is also written as a 'note' event, so the log says who, why and where.
     p_detail: REJECT_DETAIL[move.kind],
   };
 }

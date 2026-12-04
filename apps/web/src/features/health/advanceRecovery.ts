@@ -90,8 +90,19 @@ export function buildRecoveryArgs(move: RecoveryMove): Record<string, unknown> {
     p_agent: 'human',
     // Recorded on the status event, so the log says which screen made the move and from where. A move to failed
     // also names its cause: migration 20261109180000 refuses failed without p_detail.reason and copies it to
-    // applications.failure_reason. Only for failed, so every other move logs exactly what it did before.
-    p_detail: { source: move.source, from: move.from, ...(move.to === 'failed' ? { reason: 'human_marked_failed' } : {}) },
+    // applications.failure_reason. A move to dropped_filter (blocked_needs_human's "Drop (not worth finishing)") names
+    // its cause the same way: migration 20261203210000 refuses dropped_filter without p_detail.reason (or drop_reason)
+    // and copies it to applications.drop_reason. Only for those two, so every other move logs exactly what it did before.
+    p_detail: {
+      // Which screen made the move.
+      source: move.source,
+      // Where the row stood when the operator acted.
+      from: move.from,
+      // The give-up resolve's cause.
+      ...(move.to === 'failed' ? { reason: 'human_marked_failed' } : {}),
+      // The abandon resolve's cause; without it the database refuses the move with 22023.
+      ...(move.to === 'dropped_filter' ? { reason: 'human_abandoned' } : {}),
+    },
     // ALWAYS sent (see the header): a stale stamp is refused with PT409 under the row lock.
     p_expected_updated_at: move.stamp,
   };
