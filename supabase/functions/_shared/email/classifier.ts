@@ -66,6 +66,12 @@ export interface SignalRule {
   // (`totalScore += rule.weight` in `evaluateSignals`), so "can only corroborate" is a property of
   // the SUM of all such rules, which only a test can hold. The flag is what that test reads.
   readonly corroborateOnly?: true;
+  // True for a rejection rule added in S38 (2026-12-04) that must NOT override a direct interview
+  // invitation or an offer in the same mail. WHY A FLAG: those phrasings ("unable to offer you the
+  // role you applied for, however we'd like to invite you to interview") reject one role and invite
+  // for another; the pre-S38 rules keep their "rejection wins" precedence, these yield. classifyEmail
+  // reads the flag, so a new yielding rule needs no change there.
+  readonly yieldsToInviteOrOffer?: true;
 }
 
 // Lowest rejection score the moderate branch labels `rejected` (it never moves a status: the
@@ -95,6 +101,27 @@ const DECISION_AFTER_WE = [
   `\\s+(?:be\\s+)?(?:able\\s+to\\s+)?(?:mov(?:e|ing)\\s+forward|proceed(?:ing)?\\s+(?:with\\s+your|further)|offer\\s+you|extend(?:ing)?\\s+(?:you\\s+)?an\\s+offer)`,
 ].join("");
 
+// Where an S38 (2026-12-04) rejection clause must STOP for it to be a verdict.
+//
+// WHY: review of the round-1 rules found that every S38 phrase is a verdict only when nothing
+// qualifies it. "not able to proceed with your application UNTIL you complete the assessment",
+// "not selected FOR THE MORNING SLOT", "unable to offer you a position IN LONDON, but..." each
+// continue past the object and each was a false terminal rejection. So after the object, allow
+// only an optional "for the <name> role|position|opening" (live: "...with your candidacy for the
+// Software Engineering MTS_Workday Finance role.") and an optional "at this time|stage|point", and
+// then require a full stop, "!" or the end of the text.
+// WHY NO COMMA (the pre-S38 lookahead accepts one): ", but we'd love to interview you" reverses a
+// clause, and a missed rejection only waits for a human while a false one is terminal.
+// WHY NO SEMICOLON either: "not selected for the SDE II role; however, the hiring manager for SDE I
+// would like to speak with you" continues the thought the same way.
+const S38_CLAUSE_END =
+  // The optional named role, kept short so it cannot run across a second clause.
+  `(?:\\s+for\\s+the\\s+[^.;!?,]{1,80}?\\s+(?:role|position|opening))?` +
+  // The optional time qualifier.
+  `(?:\\s+at\\s+this\\s+(?:time|stage|point))?` +
+  // Then the clause ends.
+  `(?=\\s*[.!]|\\s*$)`;
+
 // Strong explicit rejection phrases used by ATS platforms and hiring managers.
 //
 // WHY REJECTION PATTERNS ARE EXPLICIT: Rejection emails follow predictable corporate templates.
@@ -118,7 +145,11 @@ export const REJECTION_SIGNALS: readonly SignalRule[] = [
         // ...and only when its object is the candidate, a time, or the clause simply ends.
         `(?=\\s+with\\s+(?:your|you)\\b|\\s+at\\s+this\\s+(?:time|stage|point)\\b|\\s*[.,;!]|\\s*$)` +
         // The other two phrasings, unchanged in meaning; `won't be proceeding` added for the contraction.
-        `|\\b(?:will\\s+not|won${APOS}t)\\s+(?:be\\s+)?proceeding\\b|\\bdecided\\s+not\\s+to\\s+(?:proceed|move\\s+forward)\\b`,
+        `|\\b(?:will\\s+not|won${APOS}t)\\s+(?:be\\s+)?proceeding\\b|\\bdecided\\s+not\\s+to\\s+(?:proceed|move\\s+forward)\\b` +
+        // S38 FALSE-REJECTION FIX (2026-12-04): "we have decided not to proceed with OTHER (or ANY
+        // OTHER) candidates" sits in an OFFER and scored 1.0. Refusing other people is choosing the
+        // reader, so that object is excluded. A narrowing only: nothing that rejected before is added.
+        `(?!\\s+with\\s+(?:the\\s+|any\\s+)?(?:other|another|additional|remaining)\\b)`,
       // Case-insensitive, as every rule here.
       "i",
     ),
@@ -134,9 +165,132 @@ export const REJECTION_SIGNALS: readonly SignalRule[] = [
     // with other candidates" (no "Unfortunately,") matched no rule at all, nor did "go forward with
     // another candidate". The object stays mandatory: OTHER/ANOTHER/DIFFERENT candidates or
     // applicants, so "move forward with you" or "with your application" can never match here.
-    pattern: /\b(?:(?:mov(?:e|ed|ing)|go(?:ing)?|went)\s+forward\s+with\s+(?:other|another|different)\s+(?:candidates?|applicants?)|proceed(?:ed|ing)?\s+with\s+(?:other|another|different)\s+(?:candidates?|applicants?)|pursu(?:ing|e|ed)\s+other\s+candidates|chosen\s+another\s+candidate|selected\s+another\s+(?:applicant|candidate))\b/i,
+    // WHY THE LOOKBEHIND (S38, 2026-12-04): "we have decided NOT to proceed with other candidates" is
+    // an offer (it was a false rejection at 1.0). A negation right before the verb flips who was
+    // chosen. It sits in front of the one group, so it covers every alternative. A narrowing only.
+    pattern: new RegExp(
+      // Not after "not", "not to" or "not be": refusing other candidates is selecting the reader.
+      `(?<!\\b(?:not|never)\\s+(?:to\\s+|be\\s+)?)` +
+        // The pre-S38 alternatives, unchanged.
+        `\\b(?:(?:mov(?:e|ed|ing)|go(?:ing)?|went)\\s+forward\\s+with\\s+(?:other|another|different)\\s+(?:candidates?|applicants?)|proceed(?:ed|ing)?\\s+with\\s+(?:other|another|different)\\s+(?:candidates?|applicants?)|pursu(?:ing|e|ed)\\s+other\\s+candidates|chosen\\s+another\\s+candidate|selected\\s+another\\s+(?:applicant|candidate))\\b`,
+      // Case-insensitive, as every rule here.
+      "i",
+    ),
     weight: 0.95,
     target: "both",
+  },
+  // S38 (2026-12-04): non-selection phrasings that matched no rule, one rule per phrasing family.
+  //
+  // WHY SEPARATE RULES AND NOT BRANCHES OF THE OLD ONES: each carries `yieldsToInviteOrOffer`, so
+  // classifyEmail can drop exactly these when the same mail also holds a direct interview invitation
+  // or an offer ("we are unable to offer you the role you applied for, however we'd like to invite you
+  // to interview"). The pre-S38 rules keep their precedence untouched.
+  // WHY 0.9: strong enough to clear the 0.8 terminal gate alone, one notch under the 0.95 originals.
+  // WHY EVERY ONE ENDS IN S38_CLAUSE_END: see that constant; each phrase is a verdict only unqualified.
+  {
+    tag: "unable_to_proceed_with_you",
+    pattern: new RegExp(
+      // WHY THE LOOKBEHIND: live acks say "if you do not hear back, it MEANS we are unable to proceed
+      // with your application", and "IF, after review, we are unable to...": hypotheticals. Any of
+      // these words earlier in the same sentence (up to 60 characters back) disqualifies it.
+      `(?<!\\b(?:means?|if|unless|when)\\b[^.;!?]{0,60})` +
+        // "we are / we're / we aren't", one optional -ly adverb (live: "we are SADLY unable"), then
+        // the negated ability.
+        `\\bwe(?:\\s+are|${APOS}re|\\s+aren${APOS}t)\\s+(?:\\w+ly\\s+)?(?:not\\s+able|unable)\\s+to\\s+` +
+        // Object-bound: moving the READER'S application on, or offering them the job. "unable to
+        // respond from this address" and "unable to offer you a new time" have no such object.
+        `(?:(?:mov(?:e|ing)\\s+(?:forward|ahead)|proceed)\\s+with\\s+your\\s+(?:application|candidacy)|offer\\s+you\\s+(?:a|an|the|this)\\s+(?:position|role|job))` +
+        // ...and the clause must end there.
+        S38_CLAUSE_END,
+      // Case-insensitive, as every rule here.
+      "i",
+    ),
+    weight: 0.9,
+    target: "both",
+    // Yields to a direct invite or offer in the same mail; see classifyEmail.
+    yieldsToInviteOrOffer: true,
+  },
+  // "won't be moving ahead with your application": `ahead`, the synonym the pre-S38 rule lacked.
+  {
+    tag: "not_moving_ahead",
+    pattern: new RegExp(
+      // The same negation forms as not_moving_forward, with "ahead" and the reader's application as object.
+      `(?:\\bnot|\\b(?:won|aren|isn)${APOS}t)\\s+(?:be\\s+)?moving\\s+ahead\\s+with\\s+your\\s+(?:application|candidacy)` +
+        // ...ending there ("...until your references are back" is a postponement).
+        S38_CLAUSE_END,
+      // Case-insensitive, as every rule here.
+      "i",
+    ),
+    weight: 0.9,
+    target: "both",
+    // Yields to a direct invite or offer in the same mail; see classifyEmail.
+    yieldsToInviteOrOffer: true,
+  },
+  // UK templates: "will not be progressing your application" / "taking your application further".
+  {
+    tag: "not_progressing_application",
+    pattern: new RegExp(
+      // The negated future or present, written out or contracted.
+      `\\b(?:will\\s+not|won${APOS}t|are\\s+not|aren${APOS}t)\\s+(?:be\\s+)?` +
+        // "progressing your X (further)" or "taking your X (any) further": the reader's application is the object.
+        `(?:progressing\\s+your\\s+(?:application|candidacy)(?:\\s+(?:any\\s+)?further)?|taking\\s+your\\s+(?:application|candidacy)\\s+(?:any\\s+)?further)` +
+        // ...ending there ("...at this time without your signed consent form" is a missing document).
+        S38_CLAUSE_END,
+      // Case-insensitive, as every rule here.
+      "i",
+    ),
+    weight: 0.9,
+    target: "both",
+    // Yields to a direct invite or offer in the same mail; see classifyEmail.
+    yieldsToInviteOrOffer: true,
+  },
+  // Noun form of "decided not to": "made the tough choice / difficult decision not to move forward".
+  {
+    tag: "choice_not_to_proceed",
+    pattern: new RegExp(
+      // The NOT is mandatory, so "made the tough choice to move forward with you" never matches.
+      `\\b(?:decision|choice)\\s+not\\s+to\\s+(?:proceed|move\\s+(?:forward|ahead))` +
+        // The object must be the reader's application: "not to proceed. Jobs for you" (a job-board
+        // digest) and "not to move forward with the role in Q1" (a paused requisition) name none.
+        `\\s+with\\s+your\\s+(?:application|candidacy)` +
+        // ...ending there, or after the named role the live mail carries.
+        S38_CLAUSE_END,
+      // Case-insensitive, as every rule here.
+      "i",
+    ),
+    weight: 0.9,
+    target: "both",
+    // Yields to a direct invite or offer in the same mail; see classifyEmail.
+    yieldsToInviteOrOffer: true,
+  },
+  // Other candidates by a synonym or a description: "move ahead/on with other candidates",
+  // "decided to pursue candidates whose experience more closely aligns", "go in a different direction".
+  {
+    tag: "chose_other_candidates",
+    pattern: new RegExp(
+      // Not after a negation, for the same reason as moved_with_other_candidates; wraps every branch.
+      `(?<!\\b(?:not|never)\\s+(?:to\\s+|be\\s+)?)` +
+        // Not reported speech ("Community post: they TOLD ME we've decided to go in a different
+        // direction"): a digest quoting someone else's rejection is not one addressed to the reader.
+        `(?<!\\b(?:told\\s+(?:me|us|him|her|them)|said|says)\\b[^.;!?]{0,30})(?:` +
+        // `ahead`/`on` beside the pre-S38 `forward`; OTHER/ANOTHER/DIFFERENT object unchanged.
+        `\\b(?:mov(?:e|ed|ing)|go(?:ing)?|went)\\s+(?:ahead|on)\\s+with\\s+(?:other|another|different)\\s+(?:candidates?|applicants?)\\b` +
+        // Candidates described by a COMPARATIVE relative clause ("whose ... more closely | better"):
+        // the comparison is with the reader. A plain "who impressed us" can include the reader, so
+        // "who" is out. Needs a decision verb in front, for acks that describe the process.
+        `|\\b(?:decided|chosen|elected)\\s+to\\s+(?:(?:move|go)\\s+(?:forward|ahead)\\s+with|proceed\\s+with|pursue)\\s+(?:other\\s+)?(?:candidates|applicants)\\s+whose\\s+[^.;!?]{0,60}?\\b(?:more\\s+closely|better)\\b` +
+        // The idiom, decision-bound and clause-final: "...a different direction WITH the team
+        // structure" is about the team, not about candidates.
+        `|\\b(?:decided|chosen|elected)\\s+to\\s+go\\s+in\\s+(?:a\\s+)?(?:different|another)\\s+direction(?=\\s*[.;!]|\\s*$)` +
+        // Close the group the lookbehind covers.
+        `)`,
+      // Case-insensitive, as every rule here.
+      "i",
+    ),
+    weight: 0.9,
+    target: "both",
+    // Yields to a direct invite or offer in the same mail; see classifyEmail.
+    yieldsToInviteOrOffer: true,
   },
   // Regret to inform boilerplate ("regret to inform you", "after careful consideration").
   //
@@ -181,6 +335,63 @@ export const REJECTION_SIGNALS: readonly SignalRule[] = [
     pattern: /\b(?:position\s+has\s+been\s+filled|role\s+has\s+been\s+filled|no\s+longer\s+accepting\s+applications)\b/i,
     weight: 0.9,
     target: "both",
+  },
+  // Active-voice closure, "we have filled the position" (S38, 2026-12-04).
+  {
+    tag: "we_filled_position",
+    pattern: new RegExp(
+      // Not after a word that makes it a plan or a condition ("Unless we have filled the position, we
+      // will reach out"; "once we have filled the role"): that is not news about this application.
+      `(?<!\\b(?:once|when|until|after|if|unless|before)\\s+)` +
+        // Scoped to THE/THIS position or role.
+        `\\bwe(?:\\s+have|${APOS}ve)\\s+(?:now\\s+|already\\s+)?filled\\s+(?:the|this)\\s+(?:position|role)` +
+        // ...ending there: "the position OF hiring manager" and "the position YOU interviewed for in
+        // Pune, but we'd like to offer you..." both continue.
+        S38_CLAUSE_END,
+      // Case-insensitive, as every rule here.
+      "i",
+    ),
+    weight: 0.9,
+    target: "both",
+    // Yields to a direct invite or offer in the same mail; see classifyEmail.
+    yieldsToInviteOrOffer: true,
+  },
+  // Passive verdict on the reader's application ("your application was not selected for further
+  // consideration", "has not been successful", "was unsuccessful"). Added S38 (2026-12-04).
+  //
+  // WHY A NEW RULE: every other strong rule is keyed to what the EMPLOYER does (moving, deciding,
+  // filling); these name no actor, only the outcome, so no existing pattern could hold them.
+  {
+    tag: "application_unsuccessful",
+    pattern: new RegExp(
+      // WHY THE LOOKBEHIND: receipts are full of hypotheticals. The live Recruitee receipt (9ab2b073)
+      // says "please ASSUME that your application was not successful"; others say "IF you are not
+      // selected", "PREVIOUSLY your application was not selected, but now...". Any of these words
+      // earlier in the same sentence (up to 60 characters back) disqualifies the verdict.
+      `(?<!\\b(?:if|unless|assume|assuming|in\\s+case|although|previously|when)\\b[^.;!?]{0,60})` +
+        // The subject must be the reader or their application: "Other candidates were not selected"
+        // means the reader WAS, so a bare "not selected" would invert the meaning.
+        `\\b(?:you|your\\s+(?:application|candidacy|profile))\\s+(?:` +
+        // Past tense only ("was/were not", "has/have not been"); present "are not selected" is the
+        // conditional form acks use.
+        `(?:(?:was|were)\\s+not|wasn${APOS}t|weren${APOS}t|(?:has|have)\\s+not\\s+been|hasn${APOS}t\\s+been|haven${APOS}t\\s+been)\\s+` +
+        // "selected to move to the next stage" is final whatever follows (live: "...in the hiring
+        // process for the DevOps Engineering."), so this one form needs no clause end.
+        `(?:selected\\s+to\\s+move\\s+to\\s+the\\s+next\\s+(?:stage|round|step)\\b` +
+        // Otherwise "selected"/"successful", an optional fixed tail, and the clause must end:
+        // "not selected FOR THE MORNING SLOT" continues, so it is not a verdict.
+        `|(?:selected|successful)(?:\\s+for\\s+further\\s+consideration|\\s+to\\s+(?:move|proceed)\\s+(?:forward|ahead))?${S38_CLAUSE_END})` +
+        // "was unsuccessful" / "has been unsuccessful", clause-final ("unsuccessful IN UPLOADING" is a
+        // technical failure). "has been successfully submitted" never matches: no "not", no "un".
+        `|(?:was|has\\s+been)\\s+unsuccessful${S38_CLAUSE_END})`,
+      // Case-insensitive, as every rule here.
+      "i",
+    ),
+    // WHY 0.9: same as position_filled, an outcome statement as final as a decision phrase.
+    weight: 0.9,
+    target: "both",
+    // Yields to a direct invite or offer in the same mail; see classifyEmail.
+    yieldsToInviteOrOffer: true,
   },
   // Decline subject line pattern ("update on your application").
   //
@@ -414,7 +625,8 @@ export function classifyEmail(parsed: ParsedEmail): OutcomeClassification {
   // Step 1: Evaluate rejection signal set first.
   //
   // WHY EVALUATE REJECTION FIRST: Allows calculating rejection confidence score before checking auto-reply flags.
-  const rejection = evaluateSignals(REJECTION_SIGNALS, parsed);
+  // Every rejection rule, the S38 yielding ones included; narrowed below once invites and offers are known.
+  const rejectionAllRules = evaluateSignals(REJECTION_SIGNALS, parsed);
 
   // Step 2: Evaluate interviewing signal set.
   //
@@ -443,6 +655,20 @@ export function classifyEmail(parsed: ParsedEmail): OutcomeClassification {
   const INTERVIEW_INVITE_TAGS = ["invite_to_interview", "interview_subject", "next_round_interview", "schedule_time_to_chat"];
   // A receipt with none of the invitation tags: its interview words describe the future, not an invite.
   const receiptWithoutInterviewInvite = parsed.isAutoReplyOrConfirmation && !interviewing.matches.some((tag) => INTERVIEW_INVITE_TAGS.includes(tag));
+
+  // S38 PRECEDENCE GUARD (2026-12-04). A DIRECT invitation (the same tags as above) or an offer
+  // decision phrase in the mail means the S38 rejection rules ("unable to offer you the role you applied
+  // for", "not selected for the Backend role") describe a different role or a past state, not a verdict.
+  const hasDirectInviteOrOffer =
+    // A direct interview invitation...
+    interviewing.matches.some((tag) => INTERVIEW_INVITE_TAGS.includes(tag)) ||
+    // ...or the offer decision phrase (not the corroborate-only offer subject or letter mention).
+    offer.matches.includes("offer_extended");
+  // With one present, re-score without the yielding rules; the pre-S38 rules keep "rejection wins".
+  // Every precedence rule below reads this one score, so the S38 rules cannot leak back in as a moderate rejection.
+  const rejection = hasDirectInviteOrOffer
+    ? evaluateSignals(REJECTION_SIGNALS.filter((rule) => rule.yieldsToInviteOrOffer !== true), parsed)
+    : rejectionAllRules;
 
   // Initialize boosted interviewing score with raw keyword match score; zero for a receipt that only describes the process.
   let boostedInterviewingScore = receiptWithoutInterviewInvite ? 0 : interviewing.score;
