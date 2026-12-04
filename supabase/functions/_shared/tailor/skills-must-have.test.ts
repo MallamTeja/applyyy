@@ -10,13 +10,13 @@ import { test } from "node:test";
 // Strict asserts, so a deepEqual cannot pass on loose equality.
 import assert from "node:assert/strict";
 // The engine under test, its group-count cap (real seat competition) and its per-group floor (the line-bound case).
-import { shapeSkillGroups, SKILLS_MAX_GROUPS, SKILLS_PER_GROUP_MIN } from "./tailorer.ts";
+import { shapeSkillGroups, skillBaseName, SKILLS_MAX_GROUPS, SKILLS_PER_GROUP_MIN, SKILLS_TOTAL_MAX } from "./tailorer.ts";
 // The renderer's line model, so the line-bound case measures what the engine fills against.
 import { skillGroupLineCount, TYPOGRAPHY_LADDER } from "../../../../packages/resume-template/src/page-fit.ts";
 // The extractor, for the vocabulary half of the bug (a must-have the extractor cannot see has weight 0).
 import { classifyJd, extractJdKeywords, jdTierOf } from "./jd-keywords.ts";
-// The live profile type, so the in-group test can pin the rule with a profile it controls.
-import type { SkillProfile } from "./skill-profile.ts";
+// The live profile (its aliases, for the engine-equivalent JD match) and the type for controlled ones.
+import { SKILL_PROFILE, type SkillProfile } from "./skill-profile.ts";
 // The engine's input types.
 import type { MasterProfile, TailoredProfile } from "../contracts/shared-types.ts";
 
@@ -166,8 +166,11 @@ test("S32: \"end-to-end tests\" still credits Testing", () => {
 test("S32 ElevenLabs: Python, TypeScript, React.js and Node.js are kept on a full-stack resume", () => {
   // The live engine on the live fixture.
   const printed = namesOf(shapeSkillGroups(picks(ELEVENLABS_PICKS), MASTER_V29, ELEVENLABS_JD).profile.skills);
-  // The four the post-mortem names.
-  for (const name of ["Python", "TypeScript", "React.js", "Node.js"]) assert.ok(printed.includes(name), `${name} dropped; printed: ${JSON.stringify(printed)}`);
+  // The core of a full-stack resume the post-mortem names: still printed.
+  for (const name of ["Python", "React.js", "Node.js"]) assert.ok(printed.includes(name), `${name} dropped; printed: ${JSON.stringify(printed)}`);
+  // TypeScript is unnamed by this JD and priority 1, so it may lose to Keep (Teja 2026-12-03 16:41 / Skill_Ranking.md line 5:
+  // JD-named, then Keep, then P1); it may be missing ONLY because the 35-skill budget is spent.
+  assert.ok(printed.includes("TypeScript") || printed.length === SKILLS_TOTAL_MAX, `TypeScript dropped below the cap: ${printed.length}`);
 });
 
 // WHAT THE "end-to-end" MISREAD STILL DOES TODAY: Testing as a must-have puts Testing & Quality (JUnit, Code review) at the
@@ -177,8 +180,15 @@ test("S32 ElevenLabs: Testing & Quality does not lead the skills section of a fu
   const shaped = shapeSkillGroups(picks(ELEVENLABS_PICKS), MASTER_V29, ELEVENLABS_JD);
   // Groups in page order, from the printed refs.
   const groups = [...new Set(shaped.profile.skills.map(({ ref }) => V29_SKILLS.find((s) => s.id === ref)!.category))];
-  // Guard: the group is still seated (the posting does mention testing), so the check below is about ORDER, not absence.
-  assert.ok(groups.includes("Testing & Quality"), `fixture changed, Testing & Quality not seated: ${JSON.stringify(groups)}`);
+  // Guard re-pinned 2026-12-04 (Teja 2026-12-03 16:41 / Skill_Ranking.md line 5): the 35-skill budget drops the lowest-
+  // ranked groups that hold no JD-named skill, so Testing & Quality may go; when it does, the JD names none of its skills.
+  const jd = classifyJd(ELEVENLABS_JD);
+  // Named the way the engine's tierOf names it (non-AI group): the master name, its qualifier-free form, its profile aliases.
+  const namedByJd = (name: string): boolean => jdTierOf([name, skillBaseName(name), ...Object.entries(SKILL_PROFILE.aliases).filter(([k]) => k.toLowerCase() === name.toLowerCase()).flatMap(([, v]) => v)], jd) !== null;
+  // Whether any Testing & Quality master skill is JD-named; a JD-named group may never be the one dropped.
+  const testingNamed = V29_SKILLS.filter((s) => s.category === "Testing & Quality").some((s) => namedByJd(s.name));
+  // Seated, or dropped with no JD-named skill.
+  assert.ok(groups.includes("Testing & Quality") || !testingNamed, `a JD-named Testing group was dropped: ${JSON.stringify(groups)}`);
   // Not the first group: nothing in the requirements asks for tests.
   assert.notEqual(groups[0], "Testing & Quality", `Testing & Quality leads: ${JSON.stringify(groups)}`);
 });

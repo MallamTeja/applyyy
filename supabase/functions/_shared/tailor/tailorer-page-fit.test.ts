@@ -114,7 +114,7 @@ test("a resume that already fits passes through unchanged (same objects, nothing
 // STORED, and a unit test of one step would pass while a later step drops the group again.
 
 // The full pipeline, imported here (not at the top) so the existing tests' imports stay exactly as they were.
-import { createTailorer } from "./tailorer.ts";
+import { createTailorer, SKILLS_TOTAL_MAX } from "./tailorer.ts";
 // The master type, from the contract owner, so the fixture below drifts into a compile error, not a silent pass.
 import type { MasterProfile } from "../contracts/shared-types.ts";
 
@@ -264,7 +264,9 @@ const FULL_GROUPS: Readonly<Record<string, readonly string[]>> = {
   AI: ["AI Agents & Workflows", "RAG Pipelines", "Prompt Engineering", "Context Engineering", "Tool Calling & Guardrails", "LLM/SLM API Integration", "Multi-Agent Systems", "Prompt Caching", "Quantization"],
 };
 
-test("line-fill (2026-11-24): seven filled skill groups and an overflowing page: bullets go, the page fits, every group keeps >= 6", async () => {
+// Re-pinned 2026-12-04 (Teja 2026-12-03 16:41 / Skill_Ranking.md line 5): seven groups x 6 = 42 passes the 35-skill budget,
+// so the lowest-ranked optional groups are dropped first; every group that PRINTS still keeps its floor of 6.
+test("line-fill (2026-11-24): seven full skill groups and an overflowing page: bullets go, the page fits, <= 35 skills, every printed group keeps >= 6", async () => {
   // The AI fixture's master, its skills swapped for the seven full groups (ids derived from the names).
   const master = { ...aiMaster(30), skills: Object.entries(FULL_GROUPS).flatMap(([category, names]) => names.map((name) => ({ id: `fill:${name}`, name, category }))) } as MasterProfile;
   // The model's answer: every bullet cited verbatim, two skill picks (the engine seats the rest).
@@ -281,6 +283,12 @@ test("line-fill (2026-11-24): seven filled skill groups and an overflowing page:
   assert.ok(fitsOnePage(outcome.resume), "the stored resume is over one page");
   // Every trimmed item is a bullet, never a skill.
   assert.ok(outcome.pageFitTrimmed.every((t) => !t.ref.startsWith("fill:")), JSON.stringify(outcome.pageFitTrimmed));
-  // Every group still holds the floor of 6 (each holds more than six in the master).
-  for (const category of Object.keys(FULL_GROUPS)) assert.ok(outcome.resume.skills.filter((s) => s.category === category).length >= 6, `${category} under 6 after the fit`);
+  // The whole skills section stays within the budget.
+  assert.ok(outcome.resume.skills.length <= SKILLS_TOTAL_MAX, `${outcome.resume.skills.length} skills > ${SKILLS_TOTAL_MAX}`);
+  // The groups that print (non-vacuity: at least the 5-group minimum).
+  const printedGroups = Object.keys(FULL_GROUPS).filter((category) => outcome.resume.skills.some((s) => s.category === category));
+  // At least five groups printed, so the per-group check below is not vacuous.
+  assert.ok(printedGroups.length >= 5, `only ${printedGroups.length} groups printed`);
+  // Every printed group still holds the floor of 6 (each holds more than six in the master).
+  for (const category of printedGroups) assert.ok(outcome.resume.skills.filter((s) => s.category === category).length >= 6, `${category} under 6 after the fit`);
 });

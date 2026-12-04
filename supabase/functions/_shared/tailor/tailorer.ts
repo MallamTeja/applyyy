@@ -34,9 +34,10 @@ import { buildBulletRewritePrompt, buildTailorPrompt, type TailorPrompt } from "
 import { validateTailoredProfile, type TailorViolation } from "./validator.ts";
 // The posting's skill terms, deterministic and vocabulary-gated, for selected_jd_keywords.
 import { AI_VOCABULARY_TERMS, canonicalSkillTerm, classifyJd, extractJdKeywords, JD_TIER_WEIGHT, jdTierOf, keywordAppearsIn, type JdTier } from "./jd-keywords.ts";
-// The group fill and its line counter (2026-11-24 line-fill): the same width model the page fit counts height with,
-// so "the line is full" here and "the page fits" there are one measurement.
-import { fillSkillLines, skillGroupLineCount, TYPOGRAPHY_LADDER } from "../../../../packages/resume-template/src/page-fit.ts";
+// The line counter and the two-line limit (2026-11-24 line-fill): the same width model the page fit counts height with,
+// so "the line is full" here and "the page fits" there are one measurement. The fill loop itself lives here (seatSkill)
+// since 2026-12-04, because page-fit's fillSkillLines cannot know which names the JD named (R2).
+import { SKILL_GROUP_MAX_LINES, skillGroupLineCount, TYPOGRAPHY_LADDER } from "../../../../packages/resume-template/src/page-fit.ts";
 // The skill preference profile (core, never-list, twins, aliases) as data.
 import { SKILL_PROFILE, type SkillProfile } from "./skill-profile.ts";
 // Stored postings may be raw HTML; every reader here sees the text (N1, 2026-11-07).
@@ -181,20 +182,57 @@ export function dedupeRepeatedRefs(tailored: TailoredProfile): { readonly profil
  *     prints on the SAME number of lines those six took (one, or two when six long names wrap). It REPLACED the 11-11
  *     "4-6 per group" floors and the 11-21 count cap of 10 (SKILLS_PER_GROUP_CAP, "increase that cap to 3 more skills in
  *     each"; 7 from 11-12): the printed line is the limit now, not a count. The 11-18 COMPACT SKILLS BLOCK still bounds it:
- *     no group passes SKILL_GROUP_MAX_LINES (2), measured by fillSkillLines, the width model the page fit itself uses, so
+ *     no group passes SKILL_GROUP_MAX_LINES (2), measured by seatSkill with skillGroupLineCount, the width model the page fit itself uses, so
  *     the tailor and the page never disagree. One page still wins: only bullets are page-trimmed (page-trim.ts), and a
  *     group never takes a line the six did not already need, so the fill never makes a page taller than the floor does.
  *   - THE AI GROUP (2026-11-10 12:14): always seated when the master has one, >= PAGE_FIT_FLOORS.minAiSkills (5), the most
- *     JD-relevant AI skills first, from the master only. Its floor is the AI profile row's `min`.
+ *     JD-relevant AI skills first, from the master only. Its floor is SKILLS_PER_GROUP_MIN (6) since 2026-12-04 (the AI row's
+ *     `min` was its Keep count before), and the budget below never drops it.
+ *   - 28 TO 35 SKILLS (Teja 2026-12-03 16:41, Skill_Ranking.md line 5): SKILLS_TOTAL_MAX caps the whole section; groups go
+ *     (lowest-ranked group with no JD-named skill first) while their floors pass it; the lines fill JD-named, then Keep,
+ *     then P1, then P2.
  *   - MASTER ONLY: every seated ref is a master skill; a profile core name the master lacks matches nothing and is skipped.
  *
  * WHAT IS DATA (skill-profile.ts): core lists, per-group min/max/order, never-list, twin spellings, JD aliases. WHAT IS
  * CODE (here): how they combine. Runs BEFORE the validator, so the stored tailor_refs re-validate to exactly the stored
  * resume (rebuildOriginal in web tailoredEdits.ts depends on that). Every ref added or dropped is reported, never silent. */
 // The fewest skills a group shows when the master holds that many: 6 since Teja 2026-11-24 14:55 ("min 6, then fill the
-// line"). Applies to every group, profile row or not; a row `min` only matters above it (the AI row's 5 is now below it).
+// line"). Applies to every group, profile row or not; a row `min` only matters above it (live rows set 0 since 2026-12-04).
 // No count CAP exists any more (SKILLS_PER_GROUP_CAP = 10 was removed the same day): the filled line is the limit.
 export const SKILLS_PER_GROUP_MIN = 6;
+// The whole skills section's count, across every group (Teja 2026-12-03 16:41, jobhuntt Skill_Ranking.md line 5: "28 to 35
+// skills per resume, depending on the JD"). MAX is hard for the fill: once 35 print, no more names are added, and groups
+// are dropped (lowest-ranked first) while their floors alone would pass it. The only overrun: groups that cannot be dropped
+// (any group holding a JD-named skill, of any tier, and AI) whose floors already pass 35. Teja's line-5 order puts JD-named
+// skills first, so the count yields to them (peer 1, 2026-12-04); S32 and the AI ruling outrank it the same way.
+export const SKILLS_TOTAL_MAX = 35;
+// The target the fill reaches when the master holds enough eligible skills. Not enforced past the line limit: a group
+// never takes a third line to reach it (one page wins). Pinned on a full Keep master by skills-budget-2026-12-04.test.ts.
+export const SKILLS_TOTAL_MIN = 28;
+
+// One group's seats while the skills section is filled: the names so far, and whether a JD-named name missed a seat.
+interface GroupSeats {
+  // Seated names, in the order they were taken.
+  readonly names: string[];
+  // True once a JD-named name did not fit; from then on, above the floor, no unnamed name may take the room it could not
+  // get (R2).
+  blocked: boolean;
+}
+
+// Seats `name` when the group, with it, prints on at most `maxLines` lines at every typography rung. R2 (2026-12-04): a JD-
+// named name that misses blocks every later unnamed one in that group, so a shorter unnamed name can never take the slot a
+// longer JD-named one could not get (the 12-03 gap: unnamed P2 "Quantization" printed while JD-required "Vector Search"
+// did not). Eviction is not needed: inside a group every JD-named name is tried before any unnamed one, in both passes.
+// The block applies only once the group holds its `floor` (peer 1, 2026-12-04): the floor (min 6; AI >= 5) is a Teja
+// ruling too, and a JD-named miss must never leave a group short of it while short names still fit.
+function seatSkill(group: GroupSeats, category: string, name: string, isNamed: boolean, maxLines: number, floor: number): void {
+  // R2, above the floor only: after a JD-named miss, unnamed names stay out of this group.
+  if (group.blocked && !isNamed && group.names.length >= floor) return;
+  // The group with this name added fits the line budget at every rung: take it.
+  if (TYPOGRAPHY_LADDER.every((_, index) => skillGroupLineCount(category, [...group.names, name], index) <= maxLines)) group.names.push(name);
+  // A JD-named name that does not fit closes the group to unnamed names; an unnamed miss just lets a later name try.
+  else if (isNamed) group.blocked = true;
+}
 // The most groups one resume shows, and the target the engine FILLS to (orch ruling 2026-11-21, measured by peer 4 r4):
 // Teja's 2026-11-12 13:57 ruling is ">= 5 groups, up to 7 skills each" with no group maximum ("max 6" was the 11-11 code,
 // not a ruling); his ideals carry 7 groups (25 of 26) and his chat-edited finals 6.7. Filling to 7 still printed 108/108
@@ -297,7 +335,7 @@ export function shapeSkillGroups(tailored: TailoredProfile, master: MasterProfil
   const modelGroups = new Set(tailored.skills.flatMap(({ ref }) => byId.get(ref)?.category ?? []));
   // The model's own group order (D2, 2026-11-07: "its judgement is the best signal left"); groups it skipped go last.
   const modelRank = (c: string): number => { const i = [...modelGroups].indexOf(c); return i === -1 ? Number.MAX_SAFE_INTEGER : i; };
-  // A group's profile position (rows without one go last), the tie-break after coverage and the model's choice.
+  // A group's profile position (rows without one go last), the tie-break after coverage, ahead of the model's choice (R4).
   const orderOf = (c: string): number => rowOf.get(c)?.order ?? Number.MAX_SAFE_INTEGER;
   // Groups that hold at least one eligible skill: an all-never group is never seated.
   const seatable = categories.filter((c) => eligible.some((s) => s.category === c));
@@ -306,8 +344,10 @@ export function shapeSkillGroups(tailored: TailoredProfile, master: MasterProfil
   // The groups holding a must-have. Coverage alone let three "mentioned" skills outweigh one required one: Cisco's React.js
   // (required) lost the Frameworks seat to Testing & Quality, which the posting only mentions.
   const holdsRequired = new Set(seatable.filter((c) => eligible.some((s) => s.category === c && isRequired(s))));
-  // Must-have groups first; then coverage; then the model's groups in the model's order; then profile order; master order last (stable sort).
-  const ranked = [...seatable].sort((a, b) => Number(holdsRequired.has(b)) - Number(holdsRequired.has(a)) || (coverage.get(b) ?? 0) - (coverage.get(a) ?? 0) || modelRank(a) - modelRank(b) || orderOf(a) - orderOf(b));
+  // Must-have groups first; then coverage; then profile order; then the model's groups in the model's order; master order
+  // last (stable sort). R4 (2026-12-04): profile order moved ahead of the model's, because the profile order is Teja's
+  // ruling and the model's is not; the model now only breaks ties between groups with no profile row.
+  const ranked = [...seatable].sort((a, b) => Number(holdsRequired.has(b)) - Number(holdsRequired.has(a)) || (coverage.get(b) ?? 0) - (coverage.get(a) ?? 0) || orderOf(a) - orderOf(b) || modelRank(a) - modelRank(b));
   // Covered groups are always candidates; uncovered ones fill up to SKILLS_MAX_GROUPS (2026-11-21: was SKILLS_MIN_GROUPS,
   // which left a median of 5 groups against Teja's 7 and dropped the core of Databases / Tools / CS Fundamentals).
   const covered = ranked.filter((c) => (coverage.get(c) ?? 0) > 0);
@@ -338,8 +378,13 @@ export function shapeSkillGroups(tailored: TailoredProfile, master: MasterProfil
   const picked = new Set(tailored.skills.filter(({ ref }) => byId.has(ref)).map(({ ref }) => ref));
   // The refs seated, group by group in page order, each group already in display order.
   const chosen: string[] = [];
-  // Each seated group.
-  for (const category of seated) {
+  // One spelling per canonical term ACROSS the whole section (2026-12-04: "Python" in Languages and Data printed twice and
+  // counted twice toward 35); the first group in page order keeps it.
+  // ponytail: dedupe runs before the budget drop, so a dropped group can take a twin with it; the drop only takes groups
+  // with no JD-named skill, so the lost twin is an unnamed one. Dedupe after the drop if that ever costs a real skill.
+  const keys = new Set<string>();
+  // PLAN each seated group before seating any (2026-12-04): the 28-35 budget below needs every group's floor first.
+  const plans = seated.map((category) => {
     // Its profile row, if any.
     const row = rowOf.get(category);
     // Its count cap: only a profile row's own max (data, for a deliberate small group); without one, the line decides.
@@ -347,10 +392,10 @@ export function shapeSkillGroups(tailored: TailoredProfile, master: MasterProfil
     // Its core, in profile order, as master skills of THIS group (a core name the master lacks matches nothing).
     // JD-named core first (stable, so each half keeps profile order): when the two-line limit cannot hold every Keep skill
     // (AI: 11 Keep, ~9 fit), the fill trims unnamed Keep from the END of the ranking order, never one the JD names.
-    // ponytail: the line fill skips a name that would wrap, so a long mid-list Keep can lose to a shorter later one; a
-    // strict prefix trim would need its own fill loop, add it if Teja wants exact end-trimming.
+    // ponytail: the line fill still skips an UNNAMED name that would wrap, so a long mid-list unnamed Keep can lose to a
+    // shorter later unnamed one; a JD-named name can no longer lose that way (seatSkill blocks unnamed after its miss, R2).
     const core = (row?.core ?? []).flatMap((name) => eligible.filter((s) => s.category === category && s.name === name)).sort((a, b) => Number(weightOf(b) > 0) - Number(weightOf(a) > 0));
-    // Core position, for the display order.
+    // Core position, for the display order and the Keep class of the fill.
     const coreRank = new Map(core.map((s, i) => [s.id, i]));
     // The rest of the group, JD-tier first, then Skill_Ranking tier (P1, P2, unranked: "fill remaining room with P1, then
     // P2"), then the model's picks, then master order.
@@ -363,36 +408,94 @@ export function shapeSkillGroups(tailored: TailoredProfile, master: MasterProfil
     const named = [...core, ...rest].filter((s) => weightOf(s) > 0).sort((a, b) => weightOf(b) - weightOf(a));
     // The candidates: named, then the core and rest that the JD does not name.
     const candidates = [...named, ...core.filter((s) => weightOf(s) === 0), ...rest.filter((s) => weightOf(s) === 0)];
-    // One spelling per canonical term (vocabulary twins such as "Express.js" / "express js"), first in selection order.
-    const keys = new Set<string>();
-    // Filtered in selection order.
+    // Filtered in selection order against the section-wide twin keys (vocabulary twins such as "Express.js" / "express js").
     const unique = candidates.filter((s) => { const k = skillTwinKey(s.name); if (keys.has(k)) return false; keys.add(k); return true; });
     // The group's names in selection order: the order both the floor and the fill take them in.
     const ranked = unique.map((s) => s.name);
+    // The names the JD names, for R2 (seatSkill) and the fill's first class.
+    const namedNames = new Set(unique.filter((s) => weightOf(s) > 0).map((s) => s.name));
     // The group's floor: 6 (2026-11-24) or a higher row min, capped at what the master supplies and the row's own max. A
     // LEAN (overflow) group's floor is only its JD-named skills (at least 1): it exists to print the must-haves, nothing more.
-    const floor = lean.has(category) ? Math.min(Math.max(1, unique.filter((s) => weightOf(s) > 0).length), unique.length, max) : Math.min(Math.max(SKILLS_PER_GROUP_MIN, row?.min ?? 0), unique.length, max);
-    // FLOOR FIRST: the first `floor` names in selection order, within the two-line block (a name that would add a third
-    // line is skipped for a later one, so a long name never costs the group its floor).
-    let names = fillSkillLines(category, ranked, floor);
-    // Under the floor (long names): refill with the shortest remaining names; real master skills either way.
-    if (names.length < floor) {
-      // The unseated names, shortest first (stable, so selection order breaks a length tie).
-      const spare = ranked.filter((n) => !names.includes(n)).sort((a, b) => a.length - b.length);
-      // The same two-line rule; the seated names already fit, so they stay.
-      names = fillSkillLines(category, [...names, ...spare], floor);
+    const floor = lean.has(category) ? Math.min(Math.max(1, namedNames.size), unique.length, max) : Math.min(Math.max(SKILLS_PER_GROUP_MIN, row?.min ?? 0), unique.length, max);
+    // Everything the passes below need; `seats` and `lines` are filled in by them.
+    return { category, max, coreRank, unique, ranked, namedNames, floor, seats: { names: [], blocked: false } as GroupSeats, lines: SKILL_GROUP_MAX_LINES };
+  });
+  // R1 GROUP BUDGET (Teja 2026-12-03 16:41, Skill_Ranking.md line 5): while the floors alone pass SKILLS_TOTAL_MAX, drop the
+  // lowest-ranked group (last in page order) that holds no JD-named skill of any tier (coverage 0). AI is never dropped
+  // (Teja 2026-11-10), nor is a group the JD names a skill of (line 5: JD-named first; S32 for must-haves); when only those
+  // are left, the floors stand (see SKILLS_TOTAL_MAX).
+  while (plans.reduce((sum, p) => sum + p.floor, 0) > SKILLS_TOTAL_MAX) {
+    // The last group that may go. A backwards loop, not findLastIndex: worker/ type-checks this file by relative import
+    // and its tsc lib is older than ES2023, which is where findLastIndex lives.
+    let victim = -1;
+    // From the end of the page order, so the lowest-ranked group is found first.
+    for (let i = plans.length - 1; i >= 0; i--) if (plans[i]!.category !== aiCategory && (coverage.get(plans[i]!.category) ?? 0) === 0) { victim = i; break; }
+    // None left: the remaining floors are all JD-named or AI seats.
+    if (victim === -1) break;
+    // Dropped: its model picks are reported in `dropped` below, like any unseated pick.
+    plans.splice(victim, 1);
+  }
+  // FLOOR FIRST, per group: the first `floor` names in selection order, within the two-line block (an unnamed name that
+  // would add a third line is skipped for a later one, so a long name never costs the group its floor).
+  for (const p of plans) {
+    // Selection order: JD-named names first; below the floor R2's block does not apply, so every name gets its try.
+    for (const name of p.ranked) { if (p.seats.names.length >= p.floor) break; seatSkill(p.seats, p.category, name, p.namedNames.has(name), SKILL_GROUP_MAX_LINES, p.floor); }
+    // Still under the floor: long names took the room. Keep only the first k seated names (k from one fewer than all down
+    // to 0) and refill with the unseated names shortest first; the first k that reaches the floor wins, else the fullest
+    // try. The floor (min 6, AI >= 5) outranks R2 here, so a long JD-named name can yield to short ones (2026-12-04).
+    if (p.seats.names.length < p.floor) {
+      // The best seating so far: what the floor pass got.
+      let best = [...p.seats.names];
+      // Fewer kept names each round, the lowest-ranked one released first.
+      for (let k = p.seats.names.length - 1; k >= 0 && best.length < p.floor; k--) {
+        // A trial seating from the kept prefix.
+        const trial: GroupSeats = { names: p.seats.names.slice(0, k), blocked: false };
+        // The rest, shortest first (stable, so selection order breaks a length tie), up to the floor.
+        for (const name of p.ranked.filter((n) => !trial.names.includes(n)).sort((a, b) => a.length - b.length)) { if (trial.names.length >= p.floor) break; seatSkill(trial, p.category, name, p.namedNames.has(name), SKILL_GROUP_MAX_LINES, p.floor); }
+        // Kept only when it seats more.
+        if (trial.names.length > best.length) best = trial.names;
+      }
+      // The group takes the best seating; its R2 block (set by a JD-named miss) still holds for the fill.
+      p.seats.names.splice(0, p.seats.names.length, ...best);
     }
     // THE LINE the floor ended on: the most lines it prints on at any rung (1, or 2 when six long names wrap). A LEAN group
     // is held to its floor's lines too, which for its few JD-named names is one: the overflow seat adds one line at most.
-    const lines = Math.max(1, ...TYPOGRAPHY_LADDER.map((_, index) => skillGroupLineCount(category, names, index)));
-    // FILL THAT LINE: the next names in selection order (must-haves, core, then JD-ranked) while the group stays on those
-    // lines at every rung; one that would wrap is skipped for a shorter later one. The floor's names lead, so they stay.
-    names = fillSkillLines(category, [...names, ...ranked.filter((n) => !names.includes(n))], max, lines);
+    p.lines = Math.max(1, ...TYPOGRAPHY_LADDER.map((_, index) => skillGroupLineCount(p.category, p.seats.names, index)));
+  }
+  // FILL THE LINES across the whole resume (R1, Skill_Ranking.md line 5): every unseated name of every group, in Teja's
+  // order: JD-named (required > preferred > mentioned), then unnamed Keep, then P1, then P2, then unranked. Inside a class,
+  // the group's page position decides (must-have, JD coverage, then profile order), then the group's own selection order.
+  // ponytail: "most relevant Keep" is approximated by the group's JD coverage and profile order, not a per-skill score; an
+  // unnamed Keep skill has no JD signal of its own to rank by. Add a per-skill relevance model if Teja asks for one.
+  const fill = plans.flatMap((p, group) => p.ranked.filter((n) => !p.seats.names.includes(n)).map((name, position) => {
+    // The master skill behind the name (unique, so a name names one skill).
+    const skill = p.unique.find((s) => s.name === name)!;
+    // Its class: 0 JD-named, 1 unnamed Keep, 2/3/4 unnamed P1/P2/unranked; its JD weight orders class 0.
+    return { p, name, group, position, weight: weightOf(skill), rank: weightOf(skill) > 0 ? 0 : p.coreRank.has(skill.id) ? 1 : 2 + prio(skill) };
+  })).sort((a, b) => a.rank - b.rank || b.weight - a.weight || a.group - b.group || a.position - b.position);
+  // The skills printed so far: the floors.
+  let total = plans.reduce((sum, p) => sum + p.seats.names.length, 0);
+  // One name at a time, in that order, until the budget is spent.
+  for (const c of fill) {
+    // SKILLS_TOTAL_MAX is hard for the fill: nothing past 35.
+    if (total >= SKILLS_TOTAL_MAX) break;
+    // A row's own count cap (a deliberately small group) still holds.
+    if (c.p.seats.names.length >= c.p.max) continue;
+    // The group's size before the try, to count a seat.
+    const before = c.p.seats.names.length;
+    // Seated only while the group stays on its floor's lines at every rung (a group never takes a line the floor did not
+    // need, so the fill never makes the page taller than the floors do); R2 blocks unnamed after a JD-named miss.
+    seatSkill(c.p.seats, c.p.category, c.name, c.weight > 0, c.p.lines, c.p.floor);
+    // Counted when taken.
+    total += c.p.seats.names.length - before;
+  }
+  // Each kept group, in page order.
+  for (const p of plans) {
     // The seated skills, back from names (unique, so a name names one skill).
-    const seatedSkills = names.map((n) => unique.find((s) => s.name === n)!);
+    const seatedSkills = p.seats.names.map((n) => p.unique.find((s) => s.name === n)!);
     // DISPLAY order (2026-11-18 21:47): JD tier, then core position, then Skill_Ranking tier (P1 before P2), then the
     // model's picks, then master order.
-    seatedSkills.sort((a, b) => weightOf(b) - weightOf(a) || (coreRank.get(a.id) ?? Infinity) - (coreRank.get(b.id) ?? Infinity) || prio(a) - prio(b) || Number(picked.has(b.id)) - Number(picked.has(a.id)) || (masterIndex.get(a.id) ?? 0) - (masterIndex.get(b.id) ?? 0));
+    seatedSkills.sort((a, b) => weightOf(b) - weightOf(a) || (p.coreRank.get(a.id) ?? Infinity) - (p.coreRank.get(b.id) ?? Infinity) || prio(a) - prio(b) || Number(picked.has(b.id)) - Number(picked.has(a.id)) || (masterIndex.get(a.id) ?? 0) - (masterIndex.get(b.id) ?? 0));
     // Appended in page order.
     chosen.push(...seatedSkills.map((s) => s.id));
   }

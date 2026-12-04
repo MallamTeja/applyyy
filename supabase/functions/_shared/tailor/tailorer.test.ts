@@ -753,16 +753,18 @@ test("skills shape: a backend posting shows its relevant groups first, topped up
   // group, Tools fills toward 5 groups (this master holds only 4). Every group shows all it can (up to 7, two lines);
   // Tools is 3 because Slack is on the live never-list (Teja removed it; skill-profile.ts).
   assert.deepEqual(groupSizes(outcome.resume), { Languages: 5, DevOps: 2, "Machine Learning": 2, Tools: 3 });
-  // Added in page order: Languages' JD-mentioned SQL and TypeScript, then its core Python, then Go; DevOps' GCP; ML's SHAP;
-  // Tools' core Git and Postman, then Jira.
-  assert.deepEqual(outcome.skillsAdded, ["lang-sql", "lang-ts", "lang-python", "lang-go", "dev-gcp", "ml-shap", "tool-git", "tool-postman", "tool-jira"]);
+  // Added in page order: Languages' JD-mentioned SQL and TypeScript, then its core Python, then Go; DevOps' GCP; Tools'
+  // core Git and Postman, then Jira; ML's SHAP. Re-pinned 2026-12-04 (R4 profile order): the uncovered Tools (profile
+  // order 7) now precedes the uncovered ML (order 10) whatever order the model listed them in.
+  assert.deepEqual(outcome.skillsAdded, ["lang-sql", "lang-ts", "lang-python", "lang-go", "dev-gcp", "tool-git", "tool-postman", "tool-jira", "ml-shap"]);
   // Nothing dropped: the ML pick fills the third group.
   assert.deepEqual(outcome.skillsDropped, []);
   // The stored refs are the shaped profile, so tailor_refs re-validates to this exact resume. Inside Languages the three
   // the posting mentions lead (a tie, so live-profile core rank puts the Keep SQL first; then Skill_Ranking tier puts the
   // priority-1 TypeScript before the unranked Node.js), then the core Python, then master order (2026-11-18 21:47:
-  // mentioned > core > the rest). ML: SHAP is Keep, XGBoost priority 2 (Skill_Ranking, re-pinned 2026-12-02).
-  assert.deepEqual(outcome.refs.skills.map((s) => s.ref), ["lang-sql", "lang-ts", "skill-node", "lang-python", "lang-go", "dev-docker", "dev-gcp", "ml-shap", "ml-xgboost", "tool-git", "tool-postman", "tool-jira"]);
+  // mentioned > core > the rest). ML: SHAP is Keep, XGBoost priority 2 (Skill_Ranking, re-pinned 2026-12-02). Groups in
+  // R4 profile order after coverage (2026-12-04): Tools before Machine Learning.
+  assert.deepEqual(outcome.refs.skills.map((s) => s.ref), ["lang-sql", "lang-ts", "skill-node", "lang-python", "lang-go", "dev-docker", "dev-gcp", "tool-git", "tool-postman", "tool-jira", "ml-shap", "ml-xgboost"]);
 });
 
 // RED 1 (review 2026-11-07; Teja: "rank by the JD"): inside a group, a skill the posting names comes
@@ -811,7 +813,9 @@ test("skills shape: a master skill named C is not made relevant by a C++ posting
   const shaped = shapeSkillGroups({ ...HONEST_TAILORING, skills: [{ ref: "lang-c" }, { ref: "skill-node" }] }, master, "C++ and C# services on Node.js with PostgreSQL in Docker; C-level reporting.", { ...SKILL_PROFILE, jdOnly: [] });
   // Systems earns no relevance from "C++": the three relevant groups come first, and Systems is seated LAST only by
   // the min-5-groups top-up (2026-11-11), never ranked by relevance. Revert keywordAppearsIn's word bound and C ranks first.
-  assert.deepEqual(shaped.profile.skills.map((s) => s.ref), ["skill-node", "db-pg", "dev-docker", "lang-c"]);
+  // The three tie on coverage, so R4 profile order (2026-12-04) puts Databases (a profile row) ahead of Backend and DevOps
+  // (no row; the model's pick of Node.js breaks that tie).
+  assert.deepEqual(shaped.profile.skills.map((s) => s.ref), ["db-pg", "skill-node", "dev-docker", "lang-c"]);
 });
 
 // The groups come from the master by the posting, not from the model's choice alone.
@@ -833,8 +837,9 @@ test("skills shape: an answer that already fits comes back unchanged", async () 
   // leads with its posting-named Node.js, SQL, TypeScript first), and a posting that touches only Languages.
   // Re-pinned 2026-12-02 to the engine's order: mentioned SQL/TypeScript/Node.js (core rank, then Skill_Ranking tier,
   // break the tie), core Python, Go; ML's Keep SHAP before priority-2 XGBoost; Tools' core Git and Postman before Jira;
-  // no Slack (never-listed, so a pick of it is always dropped).
-  const picks = ["lang-sql", "lang-ts", "skill-node", "lang-python", "lang-go", "dev-docker", "dev-gcp", "ml-shap", "ml-xgboost", "tool-git", "tool-postman", "tool-jira"].map((ref) => ({ ref }));
+  // no Slack (never-listed, so a pick of it is always dropped). Re-pinned 2026-12-04 (R4 profile order): the uncovered
+  // groups follow profile order, Tools (7) then Machine Learning (10), then DevOps (no profile row) last.
+  const picks = ["lang-sql", "lang-ts", "skill-node", "lang-python", "lang-go", "tool-git", "tool-postman", "tool-jira", "ml-shap", "ml-xgboost", "dev-docker", "dev-gcp"].map((ref) => ({ ref }));
   const outcome = await shapeOutcome(picks, { ...BACKEND_POSTING, jobDescription: "SQL and TypeScript on Node.js services." });
   assert.equal(outcome.kind, "tailored");
   if (outcome.kind !== "tailored") return;
@@ -902,14 +907,16 @@ test("D1 control: an invented bullet ref is still refused", async () => {
 });
 
 // D2 (Teja, 2026-11-07 10:38 IST): fewer than 3 JD-relevant groups are topped up to 3 with the model's own
-// groups, in the model's order, each still filled to the floor. Red on revert of the top-up.
-test("D2: one relevant group is topped up with the model's groups first, in the model's order (min 5 groups, 2026-11-11)", async () => {
+// groups, each still filled to the floor. Red on revert of the top-up. Re-pinned 2026-12-04 (R4 profile order): the
+// top-up follows the profile's group order, not the model's; the model's order only ranks groups with no profile row.
+test("D2: one relevant group is topped up to the master's groups in R4 profile order, not the model's (min 5 groups, 2026-11-11)", async () => {
   // A posting naming only Python; the model picked from DevOps, Tools and Machine Learning, in that order.
   const outcome = await shapeOutcome([{ ref: "dev-docker" }, { ref: "tool-git" }, { ref: "ml-xgboost" }], { ...BACKEND_POSTING, jobDescription: "We write Python." });
   assert.equal(outcome.kind, "tailored");
   if (outcome.kind !== "tailored") return;
-  // Languages (relevant) first, then the model's groups in ITS order (Tools before ML, though master order is ML first).
-  assert.deepEqual(Object.keys(groupSizes(outcome.resume)), ["Languages", "DevOps", "Tools", "Machine Learning"]);
+  // Languages (relevant) first, then profile order: Tools (7), Machine Learning (10), then DevOps (no profile row), though
+  // the model listed DevOps first.
+  assert.deepEqual(Object.keys(groupSizes(outcome.resume)), ["Languages", "Tools", "Machine Learning", "DevOps"]);
   // Nothing dropped: five groups are wanted and the master holds four.
   assert.deepEqual(outcome.skillsDropped, []);
 });
@@ -1309,10 +1316,16 @@ test("engine constants: >= 5 groups of up to 10 skills (Teja 2026-11-21 14:41), 
   assert.equal(SKILLS_MAX_GROUPS, 7);
   // No live row sets a count cap: the rendered line is the only limit (line-fill, 2026-11-24; was a cap of 10).
   assert.ok(SKILL_PROFILE.groups.every((g) => g.max === Number.POSITIVE_INFINITY), "a live profile row with a count cap");
-  // Every live row's floor is its Keep count (Skill_Ranking 2026-11-24 23:55: every Keep skill of a shown group).
-  assert.ok(SKILL_PROFILE.groups.every((g) => g.min === g.core.length), "a live row's min is not its Keep count");
-  // The AI row still meets the AI floor of 5 (its 11 Keep exceed it).
-  assert.ok((SKILL_PROFILE.groups.find((g) => g.category === PAGE_FIT_FLOORS.aiSkillsCategory)?.min ?? 0) >= PAGE_FIT_FLOORS.minAiSkills);
+  // Keep is a pool, not a floor (Teja 2026-12-03 16:41 / Skill_Ranking.md line 5): no live row floors above the engine's 6.
+  assert.ok(SKILL_PROFILE.groups.every((g) => g.min <= SKILLS_PER_GROUP_MIN), "a live row floors more than SKILLS_PER_GROUP_MIN");
+  // The AI ruling is about PRINTED skills: a master of the live AI Keep on an AI posting prints >= 5 AI skills.
+  const aiKeep = SKILL_PROFILE.groups.find((g) => g.category === PAGE_FIT_FLOORS.aiSkillsCategory)!.core;
+  // The live AI Keep as master skills, ids from their names.
+  const aiMasterLive: MasterProfile = { ...MASTER, skills: aiKeep.map((name) => ({ id: `aik:${name}`, name, category: PAGE_FIT_FLOORS.aiSkillsCategory })) };
+  // Shaped on an AI posting with the live profile.
+  const aiPrinted = shapeSkillGroups({ ...HONEST_TAILORING, skills: [] }, aiMasterLive, "Requirements:\n- Build RAG pipelines and AI agents", SKILL_PROFILE).profile.skills;
+  // At least the AI floor of 5 printed.
+  assert.ok(aiPrinted.length >= PAGE_FIT_FLOORS.minAiSkills, `AI printed ${aiPrinted.length}`);
 });
 
 test("CORE: a profile's core skills ship even when the JD never names them and the model never picked them", () => {

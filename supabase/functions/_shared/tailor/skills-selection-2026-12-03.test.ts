@@ -152,22 +152,34 @@ test("LLM/SLM API Integration stays on the AI line for a typical full-stack AI J
 
 // The heavy AI posting: twelve AI skills named under requirements, the LLM alias absent. Shared by the two pins below.
 const HEAVY_AI_JD = "Requirements:\n- AI agents, multi-agent systems and RAG\n- Prompt engineering and context engineering\n- MCP, tool calling, guardrails\n- Claude API\n- Vector search, prompt caching, system prompts";
-// Why skip, not a plain test: it is RED on today's source (an open design gap, listed in the 12-03 peer-1 bridge). skip,
-// not todo: CI counts every ✖ line and node prints a failing todo under one. Drop the skip once the line fill stops skipping long names.
-const LINE_FILL_GAP = "source gap (2026-12-03): fillSkillLines skips a long name that would wrap for a shorter LATER one, so unnamed P2 'Quantization' prints while Keep 'LLM/SLM API Integration' and JD-required 'Claude API (Anthropic API)' do not";
+// The 12-03 LINE_FILL_GAP skip is gone (2026-12-04, R2): the engine no longer seats an unnamed name in a slot a JD-named one
+// could not get, so both pins below run. Re-scoped 2026-12-04: the first pin used to demand LLM/SLM on HEAVY_AI_JD, but
+// Skill_Ranking.md line 5 (Teja 2026-12-03 16:41) makes Keep a pool AFTER the JD-named skills, and twelve JD-named AI skills
+// already fill the two lines; it now pins that LLM/SLM still prints when the JD leaves room. The general rule (unnamed Keep
+// before unnamed P1) is pinned red-on-revert in skills-budget-2026-12-04.test.ts "FILL ORDER".
 
-test("LLM/SLM API Integration stays even when the JD never says LLM but names many other AI skills", { skip: LINE_FILL_GAP }, () => {
-  // Live profile again; the LLM alias is absent, so LLM/SLM competes as unnamed Keep.
-  const ai = run(aiMaster(), HEAVY_AI_JD, SKILL_PROFILE).get(PAGE_FIT_FLOORS.aiSkillsCategory) ?? [];
-  // The ruling: Skill_Ranking wins, so it still prints. Red here means the line fill can evict it.
+test("LLM/SLM API Integration (unnamed Keep) prints on a JD naming three AI skills", () => {
+  // Three AI skills named, no LLM alias: LLM/SLM competes as unnamed Keep against unnamed P1 (Guardrails...) and P2.
+  const ai = run(aiMaster(), "Requirements:\n- RAG and prompt engineering\n- MCP", SKILL_PROFILE).get(PAGE_FIT_FLOORS.aiSkillsCategory) ?? [];
+  // Printed: the three JD-named skills leave room on the two lines, and Keep fills before P1 / P2.
   assert.ok(ai.includes("LLM/SLM API Integration"), `AI = ${ai.join(", ")}`);
 });
 
-test("a JD-REQUIRED AI skill is never out-seated by an unnamed lower-tier one", { skip: LINE_FILL_GAP }, () => {
+// The twelve skills HEAVY_AI_JD requires, as the engine names them (aliases and the qualifier strip included).
+const HEAVY_REQUIRED = ["AI Agents & Workflows", "Multi-Agent Systems", "RAG Pipelines", "Prompt Engineering", "Context Engineering", "MCP Integrations", "Tool Calling", "Guardrails", "Claude API (Anthropic API)", "Vector Search", "Prompt Caching", "System Prompts"];
+
+// A REAL TWO-LINE LIMIT, pinned as it is (2026-12-04): all twelve are JD-REQUIRED (one tier), only ten fit two lines, so the
+// tie goes Keep, then P1, then P2 "Vector Search", then JD-only "Claude API". Open Teja question: should a required
+// JD-only / P2 skill outrank a required Keep or P1 one, or should the AI group get a third line on such a posting?
+test("a JD-REQUIRED AI skill is never out-seated by an unnamed one; past two lines the required tie goes by tier", () => {
   // Same posting and live profile.
   const ai = run(aiMaster(), HEAVY_AI_JD, SKILL_PROFILE).get(PAGE_FIT_FLOORS.aiSkillsCategory) ?? [];
-  // If an unnamed P2 skill printed, every JD-required skill must have printed before it (S32 spirit: must-haves first).
-  if (ai.includes("Quantization")) assert.ok(ai.includes("Claude API (Anthropic API)") && ai.includes("Vector Search"), `AI = ${ai.join(", ")}`);
+  // Non-vacuity: the AI group printed at least its floor.
+  assert.ok(ai.length >= PAGE_FIT_FLOORS.minAiSkills, `AI = ${ai.join(", ")}`);
+  // R2: every printed AI skill is one the JD requires; no unnamed name (Quantization, LLM/SLM) took a seat.
+  assert.ok(ai.every((n) => HEAVY_REQUIRED.includes(n)), `AI = ${ai.join(", ")}`);
+  // The two lines are the limit, not the engine: the required names left out are the last by tier (P2, then JD-only).
+  assert.deepEqual(HEAVY_REQUIRED.filter((n) => !ai.includes(n)).sort(), ["Claude API (Anthropic API)", "Vector Search"], `AI = ${ai.join(", ")}`);
 });
 
 test("EDGE: an empty JD prints the core, never a JD-only skill, and does not throw", () => {

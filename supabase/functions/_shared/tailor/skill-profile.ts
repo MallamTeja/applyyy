@@ -26,11 +26,12 @@
 export interface SkillGroupPreference {
   // Exact master category name this row applies to.
   readonly category: string;
-  // Skills that ship on every resume with this group, in this order of preference, before any JD fill.
+  // The group's Keep pool, in this order of preference: picked after the JD-named skills and before P1 / P2 (a pool, not
+  // "every one", since Teja 2026-12-03 16:41).
   readonly core: readonly string[];
   // The fewest skills the group shows when the master holds that many. The engine floor SKILLS_PER_GROUP_MIN (6, Teja
-  // 2026-11-24 14:55) applies on top, so a row min only matters above 6. Live rows set it to their Keep count (keepRow),
-  // so a group with 7+ Keep skills still seats them all; the two-line limit can still trim the last ones (AI).
+  // 2026-11-24 14:55) applies on top, so a row min only matters above 6. Live rows set 0 since 2026-12-04 (keepRow): Keep
+  // is a pool now (Skill_Ranking.md line 5), so the engine's 6 is the only floor and the 28-35 budget decides the rest.
   readonly min: number;
   // The most skills the group shows. Since Teja 2026-11-24 14:55 ("min 6, then fill the line") the live rows set no count:
   // the printed line is the limit. A finite max is for a deliberately small group (tests pin the rule with one).
@@ -63,10 +64,11 @@ export interface SkillProfile {
 // number, so every reader's min(max, ...) means "no cap" with no second code path. Was 10 (2026-11-21), 7 (2026-11-12).
 const MAX = Number.POSITIVE_INFINITY;
 
-/** Builds a row whose floor is its Keep count, so the engine's floor seats every Keep skill the line can hold. */
+/** Builds a row whose Keep list is the group's first pool to pick from, with no floor of its own. */
 function keepRow(category: string, core: readonly string[], order: number): SkillGroupPreference {
-  // min = Keep count: Skill_Ranking says "every Keep skill"; the engine's floor (max(6, min)) then seats all of them.
-  return { category, core, min: core.length, max: MAX, order };
+  // min = 0 (was the Keep count until 2026-12-04): Teja 2026-12-03 16:41 (Skill_Ranking.md line 5) made Keep "the first pool
+  // to pick from, no longer 'print every one'", so the engine's floor of 6 applies and the 28-35 budget (tailorer.ts) caps.
+  return { category, core, min: 0, max: MAX, order };
 }
 
 /** The live profile. Edit THIS (never the engine) to change which skills ship. */
@@ -83,9 +85,10 @@ export const SKILL_PROFILE: SkillProfile = {
     keepRow("DevOps & Cloud", ["Docker", "CI/CD & GitHub Actions", "Google Cloud Platform", "Monitoring"], 4),
     // Databases Keep (Redis moved to priority 2).
     keepRow("Databases", ["PostgreSQL", "MySQL", "Supabase", "DBMS"], 5),
-    // AI Keep: 11 names, but only ~9 fit the group's two printed lines (SKILL_GROUP_MAX_LINES). The engine's line fill
-    // skips a name that would add a third line, so the trimmed ones are the long names at the END of this order (today
-    // Token Cost Optimization, Harness Engineering); a JD-named Keep is tried first (tailorer.ts), so it is never the one cut.
+    // AI Keep: 11 names, a pool (2026-12-04): the 28-35 budget and the group's two printed lines (SKILL_GROUP_MAX_LINES)
+    // decide how many print. The engine's line fill skips a name that would add a third line, so the trimmed ones are the
+    // long names at the END of this order (today Token Cost Optimization, Harness Engineering); a JD-named Keep is tried
+    // first (tailorer.ts), so it is never the one cut.
     keepRow("AI", ["AI Agents & Workflows", "Multi-Agent Systems", "RAG Pipelines", "Prompt Engineering", "Context Engineering", "MCP Integrations", "LLM/SLM API Integration", "Prompt Builders", "Context Builders", "Token Cost Optimization", "Harness Engineering"], 6),
     // Tools Keep (YAML Flows is Keep now, so it left the never-list).
     keepRow("Tools", ["Git", "GitHub", "Postman", "Swagger/OpenAPI", "Cursor", "Claude Code", "Jira", "YAML Flows"], 7),
@@ -105,12 +108,13 @@ export const SKILL_PROFILE: SkillProfile = {
   // Skill_Ranking "priority 2", all groups.
   priority2: ["Java", "Vector Search", "Quantization", "XGBoost", "LightGBM", "Gradient Boosting", "Redis", "pgvector", "Caching", "JUnit"],
   // Skill_Ranking "Only if the JD asks". C# and Context Validation: Teja 2026-12-02 (Context Validation: the ranking wins
-  // over the s42 delete). Agile was never-listed before; the ranking moves it here.
-  jdOnly: ["C", "C#", "Spring Boot", "Spring", "gRPC", "Claude API (Anthropic API)", "SKILL.md / Claude skills & plugins", "Context Validation", "Probability & Statistics (COSM)", "Discrete Mathematics", "Microservices", "Spark", "Kubernetes", "Linux", "Maven", "Agile", "Android Development"],
+  // over the s42 delete). Agile was never-listed before; the ranking moves it here. Next.js and Angular: Teja ruled
+  // 2026-12-03 that they are shown only when the JD names them (they were never-listed "until Teja confirms").
+  jdOnly: ["C", "C#", "Spring Boot", "Spring", "gRPC", "Claude API (Anthropic API)", "SKILL.md / Claude skills & plugins", "Context Validation", "Probability & Statistics (COSM)", "Discrete Mathematics", "Microservices", "Spark", "Kubernetes", "Linux", "Maven", "Agile", "Android Development", "Next.js", "Angular"],
   // Skills that never ship. Slack, .NET, Process Automation: Teja's removals (keep7). Spring Data JPA, Hibernate, Flyway,
-  // Spring Security, Tooclarity: never (Skill_Ranking "Remove"); Next.js, Angular: off until Teja confirms. YAML Flows and
-  // Vector Search left this list (Keep / priority 2 now); Agile went to jdOnly.
-  never: ["Slack", ".NET", "Process Automation", "Spring Data JPA", "Hibernate", "Flyway", "Spring Security", "Tooclarity", "Next.js", "Angular"],
+  // Spring Security, Tooclarity: never (Skill_Ranking "Remove"). YAML Flows and Vector Search left this list (Keep /
+  // priority 2 now); Agile went to jdOnly; Next.js and Angular went to jdOnly (Teja 2026-12-03).
+  never: ["Slack", ".NET", "Process Automation", "Spring Data JPA", "Hibernate", "Flyway", "Spring Security", "Tooclarity"],
   // The long Debugging form is the one on 16 of 17 resumes; LLM/SLM API Integration replaced LLM Applications in v47.
   // ["Unit Testing", "Testing"] was dropped (Teja 2026-11-24 23:55): both are Keep, so neither is a twin to hide.
   twins: [
