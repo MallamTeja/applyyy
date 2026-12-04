@@ -167,6 +167,13 @@ export const AGENT_CADENCE: Readonly<Partial<Record<AgentName, Cadence>>> = {
      the database under the 500 MB Free quota, so its silence is news: same weekly shape and the same
      204 h (a full missed week plus slack) as the keepalive above. */
   jobs_tombstone: { expected: 'weekly', staleAfterHours: 204 },
+  /* The thin-JD drain (.github/workflows/jd-refetch.yml; one agent_runs row per workflow run since H3,
+     a09f894b, 2026-12-04). It starts on its own cron (`7 5,13,21 * * *`) AND when either inserting scout
+     finishes, so it nominally runs several times a day. GitHub starts this repo's crons 8-22 h late, so
+     the threshold comes from MEASURED gaps, not the schedule: the worst gap between two successful runs
+     over 2026-11-26..12-03 was 25.1 h (12-02 14:44Z -> 12-03 15:50Z, gh run list). 24 would have
+     false-alarmed that day; 30 covers 25.1 h plus slack and matches the daily agents above. */
+  jd_refetch: { expected: 'several times a day', staleAfterHours: 30 },
   /* `human` is deliberately absent, here AND from HEALTH_ROSTER below. It is
      an identity for attributing events, not a scheduled job, so "the human has
      not run in 9 days" is a meaningless sentence and a threshold for it would

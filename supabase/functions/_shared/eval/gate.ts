@@ -25,6 +25,10 @@
 // single real label. His ~20 hand-labels then become pure data entry into a pipeline
 // that is already known to work end to end.
 
+// The closed hard-blocker union (S39), from the one list the response schema's enum uses.
+// Type-only, so Node strips it and gate.ts stays free of any runtime import.
+import type { HardBlocker } from "../match/prompt.ts";
+
 // The verdict vocabulary, mirroring the `eval_label` enum in SQL.
 //
 // `borderline` exists because forcing a genuine "I could argue either way" into
@@ -89,6 +93,9 @@ export interface MatchScore {
   readonly score: number;
   // Why, for the failure report.
   readonly reasoning: string;
+  // The hard blockers the model found in the posting (S39): validated, deduped, [] for none.
+  // REQUIRED, so no scorer can return a fit without having answered whether a blocker exists.
+  readonly hardBlockers: readonly HardBlocker[];
 }
 
 // A function that scores one case. THE INJECTION SEAM.

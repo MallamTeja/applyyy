@@ -32,6 +32,8 @@ const BASE: ScorerPromptInput = {
   // TRUSTED. This is our own master profile, not scraped text.
   candidateProfile: "Full-stack developer. Node, React, TypeScript, Postgres.",
   masterVersion: 7,
+  // 3, deliberately not 1, so the injection test below can tell the config from a literal.
+  experienceCeilingYears: 3,
 };
 
 // Build a prompt with overrides applied.
@@ -123,12 +125,13 @@ test("the system instruction declares the trust boundary and names the fence", (
 // itself somewhere, and a schema of four bounded integers gives it nowhere to write an
 // instruction, a URL, or a skill it invented. This is the same reasoning tailor/prompt.ts
 // records: "no field anywhere in which a skill name could be written".
-test("the response schema exposes exactly the four scored dimensions", () => {
+test("the response schema exposes exactly the four scored dimensions, reasoning and hard_blockers", () => {
   const prompt = build();
   const schema = prompt.responseSchema;
   assert.ok(schema, "a response schema must always be declared");
   const properties = (schema as { properties: Record<string, unknown> }).properties;
-  assert.deepEqual(Object.keys(properties).sort(), ["behavioral", "career", "experience", "reasoning", "technical"]);
+  // hard_blockers (S39) is a closed enum array, so it adds no free-text echo surface.
+  assert.deepEqual(Object.keys(properties).sort(), ["behavioral", "career", "experience", "hard_blockers", "reasoning", "technical"]);
 });
 
 // Every dimension must be required, which is what makes the rubric's raise-on-missing
@@ -136,7 +139,8 @@ test("the response schema exposes exactly the four scored dimensions", () => {
 test("all four dimensions are required by the schema", () => {
   const prompt = build();
   const required = (prompt.responseSchema as { required: readonly string[] }).required;
-  assert.deepEqual([...required].sort(), ["behavioral", "career", "experience", "reasoning", "technical"]);
+  // hard_blockers required too (S39): absent must reach the scorer's throw, never read as "none".
+  assert.deepEqual([...required].sort(), ["behavioral", "career", "experience", "hard_blockers", "reasoning", "technical"]);
 });
 
 // --- determinism, because the prompt may become a cache key ---
@@ -158,4 +162,61 @@ test("the same input produces a byte-identical prompt", () => {
 test("a missing description renders as a stated absence, not the word null", () => {
   const prompt = build({ jobDescription: null, locationRaw: null });
   assert.equal(prompt.userContent.includes("null"), false);
+});
+
+// --- hard blockers (S39, 2026-12-04) ---
+
+// The ceiling must come from the caller (filter_rules max_years), never a literal in the policy:
+// two different configs must yield two different trusted-region lines.
+test("the experience ceiling is injected from the input, not hard-coded", () => {
+  // The base config, 3 years.
+  assert.match(build().systemInstruction, /experience ceiling: 3 years/);
+  // A different config changes the line, which a literal could not do.
+  assert.match(build({ experienceCeilingYears: 5 }).systemInstruction, /experience ceiling: 5 years/);
+  // And 1 appears only when 1 is configured.
+  assert.equal(build().systemInstruction.includes("experience ceiling: 1 years"), false);
+});
+
+// No ceiling configured: the prompt forbids the blocker instead of letting the model invent a number.
+test("a null ceiling forbids experience_over_ceiling", () => {
+  // The explicit "none" line.
+  assert.match(build({ experienceCeilingYears: null }).systemInstruction, /none configured; never flag experience_over_ceiling/);
+});
+
+// A mis-read config (NaN, negative, fractional) must stop the build, not reach the model as a ceiling.
+test("an invalid ceiling throws", () => {
+  // Each of these is a caller defect, never a number to show the model.
+  for (const bad of [Number.NaN, -1, Number.POSITIVE_INFINITY]) assert.throws(() => build({ experienceCeilingYears: bad }), /invalid experience ceiling/);
+});
+
+// The schema enum is exactly the closed list, so the model cannot return a code the validator refuses.
+test("the hard_blockers enum is the six closed kinds", () => {
+  // Reach into the schema the transport sends.
+  const props = (build().responseSchema as { properties: Record<string, { items: { enum: readonly string[] } }> }).properties;
+  // Sorted, so order in the source does not matter.
+  assert.deepEqual([...(props["hard_blockers"]?.items.enum ?? [])].sort(), ["clearance", "degree_mismatch", "experience_over_ceiling", "foreign_onsite", "non_software_role", "work_auth"]);
+});
+
+// A fractional ceiling is a legal config (the loader accepts it); refusing it would stall every row.
+test("a fractional ceiling of 1.5 renders", () => {
+  // The number reaches the trusted region verbatim.
+  assert.match(build({ experienceCeilingYears: 1.5 }).systemInstruction, /experience ceiling: 1\.5 years/);
+});
+
+// Each NOT-a-blocker carve-out keeps a fit row from being over-flagged and silently dropped.
+// One assertion per sentence, so deleting any one of them fails this test by name.
+test("the policy states every NOT-a-blocker carve-out", () => {
+  // The policy text, whitespace-collapsed so line wrapping in the source does not matter.
+  const policy = build().systemInstruction.replace(/\s+/g, " ");
+  // Each carve-out the review asked for (2026-12-04).
+  for (const sentence of [
+    "'preferred' or 'nice to have' years are NOT blockers.",
+    "A no-sponsorship line on a role based in India is NOT a blocker.",
+    "Any software, QA/SDET, DevOps, data, ML/AI or support-engineering role is NOT a blocker.",
+    "Remote limited to a non-Indian country or region (e.g. 'Remote - US', 'Remote EMEA') = foreign_onsite.",
+    "'Remote' with no country, or no location = NOT a blocker.",
+    "Any Indian city on-site = NOT a blocker.",
+    "only when a Master's/PhD is the MINIMUM required degree, or the role is only for current Master's/PhD students.",
+    "'Bachelor's or Master's', 'Master's preferred' and 'pursuing a Bachelor's or Master's' are NOT blockers.",
+  ]) assert.ok(policy.includes(sentence), `missing: ${sentence}`);
 });

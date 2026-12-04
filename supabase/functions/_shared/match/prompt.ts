@@ -50,7 +50,34 @@ export interface ScorerPromptInput {
   // Which master version this judgement was made against, so a stale score is detectable
   // later rather than silently trusted.
   readonly masterVersion: number;
+  // OURS. The screener's experience_ceiling max_years (filter_rules), so the model judges
+  // experience_over_ceiling against Teja's configured number, never a guessed one (S39).
+  // null = no ceiling configured: the prompt then forbids that blocker rather than inventing one.
+  // REQUIRED, so a caller cannot forget it and silently score with no ceiling.
+  readonly experienceCeilingYears: number | null;
 }
+
+// THE HARD BLOCKERS (S39, 2026-12-04): reasons the posting itself rules the candidate out,
+// whatever the skill fit. A CLOSED LIST, defined ONCE here because the response schema's
+// enum and the scorer's validator must never disagree (every importer reads them from here).
+// Before this, a row whose reasoning said "requires US citizenship" still advanced on its 88.
+export const HARD_BLOCKER_KINDS = [
+  // The posting's REQUIRED minimum years exceed the configured ceiling.
+  "experience_over_ceiling",
+  // Citizenship / work authorization in a country other than India, Nepal or Bhutan.
+  "work_auth",
+  // A security clearance.
+  "clearance",
+  // Not a software / AI / data engineering role at all.
+  "non_software_role",
+  // On-site or residency required OUTSIDE India.
+  "foreign_onsite",
+  // MS / PhD / M.Tech required, or current Master's/PhD enrolment.
+  "degree_mismatch",
+] as const;
+
+// The closed union the validator narrows to; derived from the list so the two cannot drift.
+export type HardBlocker = (typeof HARD_BLOCKER_KINDS)[number];
 
 // The shape `gemini/client.ts` consumes. Matched exactly rather than redefined, so the
 // transport's separation of `systemInstruction` from `userContent` — which is enforced at
@@ -98,6 +125,27 @@ const SCORER_POLICY = [
   "- career: whether this role advances the candidate's direction, not merely whether they",
   "  could perform it.",
   "",
+  "HARD BLOCKERS (hard_blockers): list every one the posting STATES; [] when none.",
+  "Flag only what the posting states. Never infer one from silence or from the company.",
+  "- experience_over_ceiling: the posting's REQUIRED minimum years of experience exceed the",
+  "  candidate's experience ceiling given in <candidate_constraints>. Only a REQUIRED minimum",
+  "  counts; 'preferred' or 'nice to have' years are NOT blockers.",
+  "- work_auth: requires citizenship, work authorization or no-sponsorship status in a",
+  "  country other than India, Nepal or Bhutan. A no-sponsorship line on a role based in",
+  "  India is NOT a blocker.",
+  "- clearance: requires a security clearance.",
+  "- non_software_role: the role is clearly non-technical (sales, HR, finance,",
+  "  mechanical/civil, operations). Any software, QA/SDET, DevOps, data, ML/AI or",
+  "  support-engineering role is NOT a blocker.",
+  "- foreign_onsite: requires on-site work or residency OUTSIDE India. Remote limited to a",
+  "  non-Indian country or region (e.g. 'Remote - US', 'Remote EMEA') = foreign_onsite.",
+  "  'Remote' with no country, or no location = NOT a blocker. Any Indian city on-site = NOT",
+  "  a blocker.",
+  "- degree_mismatch: only when a Master's/PhD is the MINIMUM required degree, or the role is",
+  "  only for current Master's/PhD students. 'Bachelor's or Master's', 'Master's preferred'",
+  "  and 'pursuing a Bachelor's or Master's' are NOT blockers. A CGPA requirement, a 2027",
+  "  graduation year or a level 'II' title is NOT a blocker either.",
+  "",
   "HONESTY RULES:",
   "- Score from the posting text only. Never infer a requirement the posting does not state.",
   "- A poor fit gets a low score even if the company is prestigious.",
@@ -136,12 +184,27 @@ const SCORER_RESPONSE_SCHEMA: Record<string, unknown> = {
     // Bounded, because an unbounded field is an unbounded echo surface and an unbounded
     // token bill.
     reasoning: { type: "string", maxLength: 600 },
+    // A CLOSED ENUM, so this is no new echo surface: the model can only pick known codes (S39).
+    hard_blockers: { type: "array", items: { type: "string", enum: [...HARD_BLOCKER_KINDS] } },
   },
   // ALL REQUIRED. A dimension the model may omit is a dimension the rubric would have to
   // default, and `weightedTotal` deliberately raises rather than defaulting. Requiring
   // them here makes that raise an exceptional path rather than a routine one.
-  required: ["technical", "experience", "behavioral", "career", "reasoning"],
+  // hard_blockers too: an absent list must read as "unanswered" (scorer throws), never "none".
+  required: ["technical", "experience", "behavioral", "career", "reasoning", "hard_blockers"],
 };
+
+// The ceiling line for the trusted region. A NUMBER we own, shape-checked so a NaN or a
+// string from a mis-read config cannot reach the model as a fabricated ceiling (§6).
+function renderCeiling(years: number | null): string {
+  // Not configured: say so, and forbid the blocker, rather than letting the model guess one.
+  if (years === null) return "experience ceiling: none configured; never flag experience_over_ceiling.";
+  // Any finite non-negative number is a ceiling (the loader already shape-checks it; 1.5 is legal).
+  // NaN, Infinity, negatives and non-numbers are a caller defect and refused, never shown as a ceiling.
+  if (typeof years !== "number" || !Number.isFinite(years) || years < 0) throw new Error(`match prompt: invalid experience ceiling (${String(years)})`);
+  // The configured number, verbatim.
+  return `experience ceiling: ${years} years (flag experience_over_ceiling only above this).`;
+}
 
 // Assemble the prompt for one posting.
 //
@@ -168,6 +231,11 @@ export function buildScorerPrompt(input: ScorerPromptInput): ScorerPrompt {
       `<candidate_truth master_version="${input.masterVersion}">`,
       input.candidateProfile,
       "</candidate_truth>",
+      "",
+      // Trusted config (S39): a number from filter_rules, so it belongs in this region.
+      "<candidate_constraints>",
+      renderCeiling(input.experienceCeilingYears),
+      "</candidate_constraints>",
     ].join("\n"),
     // UNTRUSTED REGION. All four scraped fields inside ONE fence, with XML structural
     // fencing inside it as a second layer.

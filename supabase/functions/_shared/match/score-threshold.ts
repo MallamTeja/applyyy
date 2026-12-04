@@ -15,6 +15,8 @@
 // The band function, imported rather than re-implemented so the threshold and the rubric
 // can never disagree about which band a score is in.
 import { bandForScore, type FitBand } from "./rubric.ts";
+// The closed hard-blocker union (S39), from the one list the schema enum and validator share.
+import type { HardBlocker } from "./prompt.ts";
 
 // THE THRESHOLD: 30, the floor of the `weak` band (rubric.ts:65). Everything at or above it
 // reaches the Tailor and then Teja's approval queue; only the `poor` band (0-29, "skip")
@@ -48,7 +50,8 @@ export type ScoreThresholdDecision =
   // Continue to the Tailor: passed_filters -> scored.
   | { readonly kind: "advance"; readonly score: number; readonly band: FitBand }
   // Stop here: passed_filters -> dropped_filter, with the reason the dashboard shows.
-  | { readonly kind: "drop"; readonly score: number; readonly band: FitBand; readonly reason: string }
+  // Two closed reasons: under the floor, or the model named a hard blocker (S39).
+  | { readonly kind: "drop"; readonly score: number; readonly band: FitBand; readonly reason: "match_below_threshold" | "match_hard_blocker" }
   // Not a score at all: no status move, and a reason for the run's failures list.
   | { readonly kind: "invalid"; readonly reason: string };
 
@@ -66,8 +69,13 @@ export function isHumanPicked(discoveredVia: unknown): boolean {
 
 // humanPicked (2026-10-31): a job the human chose by link is never dropped for a low score; the
 // floor exists to choose FOR the human among scouted jobs. The score is still validated and
-// written, so the approval card shows the fit honestly. Defaults false: every other caller unchanged.
-export function decideScoreThreshold(score: unknown, humanPicked = false): ScoreThresholdDecision {
+// written, so the approval card shows the fit honestly.
+// hardBlockers (S39, 2026-12-04): what the scorer's validated hard_blockers named. Non-empty drops a
+// scouted row whatever its score (an 88 that "requires US citizenship" is still unfit). A human pick
+// outranks the model, as it outranks the floor; the caller records the blockers in the note.
+// BOTH REQUIRED since S39 (humanPicked had a default): a caller that forgets the blockers must not
+// compile, or it would advance every blocked row silently.
+export function decideScoreThreshold(score: unknown, humanPicked: boolean, hardBlockers: readonly HardBlocker[]): ScoreThresholdDecision {
   // A score must be a number; a numeric string means something upstream mis-parsed.
   if (typeof score !== "number") {
     // `String()` keeps null/undefined readable in the failure entry.
@@ -86,8 +94,19 @@ export function decideScoreThreshold(score: unknown, humanPicked = false): Score
     // Out of range is a scorer defect, not a low fit.
     return { kind: "invalid", reason: `invalid_match_score:out_of_range(${score})` };
   }
+  // The blocker list crosses from untyped test/JS callers too: a non-array is refused, never read
+  // as "no blockers", which would advance exactly the rows this parameter exists to stop (§6).
+  if (!Array.isArray(hardBlockers)) {
+    // Same refusal channel as a bad score: no write, no move, a reason for the failures list.
+    return { kind: "invalid", reason: `invalid_match_score:hard_blockers_not_an_array(${String(hardBlockers)})` };
+  }
   // Banded by the rubric's own function, so the band in the event matches the dashboard.
   const band = bandForScore(score);
+  // A named blocker stops a scouted row before the floor is even consulted; a pick waives it.
+  if (hardBlockers.length > 0 && !humanPicked) {
+    // A BARE code like match_below_threshold; which blockers travel in the event's p_detail.
+    return { kind: "drop", score, band, reason: "match_hard_blocker" };
+  }
   // `>=` because the floor itself is the first `weak` score (rubric.ts:65), and `weak` now
   // advances: a `>` would drop a 30, the first score Teja asked to see.
   if (score >= MATCH_ADVANCE_FLOOR || humanPicked) {

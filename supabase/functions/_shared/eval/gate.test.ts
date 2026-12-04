@@ -48,7 +48,8 @@ function fixture(cases: EvalCase[], placeholder = false, masterVersion: number |
 // A scorer that returns a fixed score per case id. A lookup table rather than a mock
 // framework, so what the fake does is visible in the test that uses it.
 function scorerFor(scores: Readonly<Record<string, number>>): Scorer {
-  return (entry) => Promise.resolve({ score: scores[entry.id] ?? 0, reasoning: `stub reasoning for ${entry.id}` });
+  // hardBlockers [] (S39): the gate grades the score only; a required field, so the fake carries it.
+  return (entry) => Promise.resolve({ score: scores[entry.id] ?? 0, reasoning: `stub reasoning for ${entry.id}`, hardBlockers: [] });
 }
 
 // --- threshold mapping -----------------------------------------------------------
@@ -242,7 +243,8 @@ test("the committed fixture parses and runs through the gate", async () => {
   // It must contain cases, or it proves nothing about the format either.
   assert.equal(parsed.cases.length > 0, true);
   // And it must actually run: a fixture the gate cannot consume is not a fixture.
-  const report = await runEvalGate(parsed, () => Promise.resolve({ score: 50, reasoning: "stub" }), THRESHOLDS);
+  // hardBlockers [] (S39): MatchScore requires it; the gate reads only the score.
+  const report = await runEvalGate(parsed, () => Promise.resolve({ score: 50, reasoning: "stub", hardBlockers: [] }), THRESHOLDS);
   // Every case was scored.
   assert.equal(report.total, parsed.cases.length);
 });

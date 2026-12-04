@@ -20,6 +20,10 @@
 
 // The posting as text: the scorer reads the same helper, so both judge the same words, not raw HTML.
 import { postingText } from "../_shared/tailor/posting-text.ts";
+// The screener's senior-grade rule (L2), shared so the matcher and the screener judge one grade the same way:
+// a private copy here charged "Engineer - V&V" as grade V and missed the glued "SDE3"/"SWE3" (P2b, 2026-12-04).
+// Case-insensitive and NOT global, so `.test` below carries no lastIndex state between calls.
+import { SENIOR_GRADE_TITLE } from "../_shared/screen/tech-gate.ts";
 
 // Every signal this file can raise, as a closed union, so the event detail can only name these.
 export type SenioritySignal =
@@ -101,8 +105,9 @@ const TITLE_PATTERNS: readonly { readonly signal: Exclude<SenioritySignal, "entr
   { signal: "manager_title", pattern: /\bmanager\b/i },
   // Grade II after a role noun: "Engineer II", "SDE-2". Anchored to the noun so "Web 2" never counts.
   { signal: "grade_ii_title", pattern: /\b(?:engineer|developer|sde|analyst|scientist)\s*[-–]?\s*(?:ii|2)\b/i },
-  // Grade III and up after a role noun: "SDE 3", "Scientist III", "Engineer IV".
-  { signal: "grade_iii_plus_title", pattern: /\b(?:engineer|developer|sde|analyst|scientist)\s*[-–]?\s*(?:iii|iv|v|[3-6])\b/i },
+  // Grade III and up after a role noun: "SDE 3", "SDE3", "Scientist III", "Engineer IV". The screener's own rule,
+  // so "V&V", "3D" and "3-5 years" never count as a grade, and II/2 and L3/E3 stay out (Teja: II is allowed).
+  { signal: "grade_iii_plus_title", pattern: SENIOR_GRADE_TITLE },
 ];
 
 // "N+ years ... experience" or "N-M years of experience", N read as the lower bound. The word

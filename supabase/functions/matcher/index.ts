@@ -422,6 +422,9 @@ Deno.serve(withErrorBoundary("applyy-matcher", async (req: Request): Promise<Res
     candidateProfile: candidateProfileText,
     // Supply pinned master profile version number to scorer dependencies.
     masterVersion,
+    // The screener's experience_ceiling max_years from the SAME loader the pre-gate reads (S39), so
+    // the model's experience_over_ceiling blocker judges Teja's configured number, never a literal.
+    experienceCeilingYears: preGatePreferences.experienceMaxYears,
     // Supply injected LLM caller function executing Gemini API calls with key pool.
     callLlm: async (prompt: ScorerPrompt) => {
       // Increment Gemini calls execution counter for telemetry tracking.
@@ -642,9 +645,13 @@ Deno.serve(withErrorBoundary("applyy-matcher", async (req: Request): Promise<Res
         // Only a valid 0-100 integer is adjusted; junk passes through so the threshold still refuses it.
         const adjustedScore = penalizedScore(matchScore.score, seniority.penalty);
         // A non-zero penalty is named in the reasoning, so the approval card says why the number is lower.
-        const reasoning = seniority.penalty > 0 ? `${matchScore.reasoning} [seniority -${seniority.penalty}: ${seniority.signals.join(", ")}]` : matchScore.reasoning;
+        const seniorityReasoning = seniority.penalty > 0 ? `${matchScore.reasoning} [seniority -${seniority.penalty}: ${seniority.signals.join(", ")}]` : matchScore.reasoning;
+        // S39: the model's own hard blockers are named too, so a drop (or a human pick that advanced
+        // past one) says why on the card; validated and deduped by the scorer, [] when none.
+        const reasoning = matchScore.hardBlockers.length > 0 ? `${seniorityReasoning} [hard blockers: ${matchScore.hardBlockers.join(", ")}]` : seniorityReasoning;
         // The floor reads the ADJUSTED score: the penalty exists to move rows across it.
-        const threshold = decideScoreThreshold(adjustedScore, isHumanPicked(job?.discovered_via));
+        // S39: the blockers are the third, required argument; a named one drops a scouted row at any score.
+        const threshold = decideScoreThreshold(adjustedScore, isHumanPicked(job?.discovered_via), matchScore.hardBlockers);
         // The refusal branch: report it and move on to the next row.
         if (threshold.kind === "invalid") {
           // Held, not written: the settle step decides whether it is this row's fault.
@@ -710,6 +717,8 @@ Deno.serve(withErrorBoundary("applyy-matcher", async (req: Request): Promise<Res
             seniority_penalty: seniority.penalty,
             // The closed signal names (seniority.ts), never free text.
             seniority_signals: seniority.signals,
+            // The closed blocker codes the model named (S39), [] when none: countable from the events alone.
+            hard_blockers: matchScore.hardBlockers,
             // The band, so the event log shows WHERE the score fell, not just the number.
             band: threshold.band,
             // Present only on a drop, mirroring the drop_reason column.

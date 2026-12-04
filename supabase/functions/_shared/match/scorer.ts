@@ -24,7 +24,7 @@
 // not fail, it drifts.
 import type { EvalCase, MatchScore, Scorer } from "../eval/gate.ts";
 // The prompt assembly that keeps untrusted posting text out of the instruction region.
-import { buildScorerPrompt, type ScorerPrompt } from "./prompt.ts";
+import { buildScorerPrompt, HARD_BLOCKER_KINDS, type HardBlocker, type ScorerPrompt } from "./prompt.ts";
 export type { ScorerPrompt } from "./prompt.ts";
 // The weighting, banding and validation.
 import { weightedTotal, type DimensionScores } from "./rubric.ts";
@@ -50,11 +50,32 @@ export interface ScorerDeps {
   // Which master version this judgement is made against, so a stale score is detectable
   // rather than silently trusted when the profile later changes.
   readonly masterVersion: number;
+  // The screener's experience_ceiling max_years (null = none configured), for the
+  // experience_over_ceiling blocker (S39). Required: see ScorerPromptInput.
+  readonly experienceCeilingYears: number | null;
 }
 
 // Narrow `unknown` to a plain object without asserting anything about its fields.
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+
+// Validate the model's hard_blockers (S39). THROWS on any shape but an array of known codes:
+// absent, null, a string, an unknown code. A lenient read ("missing = none") would advance
+// exactly the rows this field exists to stop (CLAUDE.md §6). The throw reaches the matcher's
+// W2 hold as unreadable_score, the same path as a malformed dimension.
+export function parseHardBlockers(value: unknown): readonly HardBlocker[] {
+  // Not an array at all: the model did not answer the question.
+  if (!Array.isArray(value)) throw new Error("match scorer: hard_blockers is missing or not an array");
+  // The known codes, as plain strings, for the membership test below.
+  const known: readonly string[] = HARD_BLOCKER_KINDS;
+  // Every element checked; one unknown code refuses the whole answer rather than dropping it.
+  for (const item of value) {
+    // The code itself is NOT echoed: it is model-authored text (same rule as the JSON error above).
+    if (typeof item !== "string" || !known.includes(item)) throw new Error("match scorer: hard_blockers holds an unknown kind");
+  }
+  // Deduped, in first-seen order, so the event and the note name each blocker once.
+  return [...new Set(value as HardBlocker[])];
 }
 
 // Build a scorer bound to one model and one candidate profile.
@@ -74,6 +95,8 @@ export function createScorer(deps: ScorerDeps): Scorer {
       locationRaw: snapshot.location_raw,
       candidateProfile: deps.candidateProfile,
       masterVersion: deps.masterVersion,
+      // Our configured ceiling, for the experience_over_ceiling blocker.
+      experienceCeilingYears: deps.experienceCeilingYears,
     });
 
     // The one call. Everything before and after it is pure.
@@ -118,6 +141,9 @@ export function createScorer(deps: ScorerDeps): Scorer {
     // reasoning disagree with what the model actually said, which is the same argument the
     // ATS adapters use for storing descriptions unmodified. The obligation sits with
     // whoever renders it: escape on display, never feed it into a control-flow decision.
-    return { score: total, reasoning };
+    // Validated, never defaulted: throws on an absent or unknown list (see parseHardBlockers).
+    const hardBlockers = parseHardBlockers(parsed["hard_blockers"]);
+
+    return { score: total, reasoning, hardBlockers };
   };
 }

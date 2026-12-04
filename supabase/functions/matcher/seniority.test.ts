@@ -250,12 +250,30 @@ test("floor boundary: the penalised score is what the floor judges", () => {
   const p = seniorityPenalty("Senior Software Engineer", null).penalty;
   // 31 - 30 = 1.
   assert.equal(penalizedScore(31, p), 1);
+  // Every call below passes an empty hardBlockers list: no blocker is named, so each assert isolates the floor
+  // and the seniority penalty (a missing list would now return `invalid`, not test the floor).
   // Below the floor, so the row drops.
-  assert.equal(decideScoreThreshold(penalizedScore(31, p), false).kind, "drop");
+  assert.equal(decideScoreThreshold(penalizedScore(31, p), false, []).kind, "drop");
   // Raw 60 lands exactly on the floor, and the floor is inclusive: it advances.
-  assert.equal(decideScoreThreshold(penalizedScore(60, p), false).kind, "advance");
+  assert.equal(decideScoreThreshold(penalizedScore(60, p), false, []).kind, "advance");
   // Raw 59 lands one under: it drops.
-  assert.equal(decideScoreThreshold(penalizedScore(59, p), false).kind, "drop");
+  assert.equal(decideScoreThreshold(penalizedScore(59, p), false, []).kind, "drop");
   // A human-picked row advances whatever the penalty (Teja's own pick is never floored).
-  assert.equal(decideScoreThreshold(penalizedScore(31, p), true).kind, "advance");
+  assert.equal(decideScoreThreshold(penalizedScore(31, p), true, []).kind, "advance");
+});
+
+test("grade_iii_plus_title uses SENIOR_GRADE_TITLE: glued SDE3 penalised", () => {
+  // The old private pattern needed a word boundary nowhere but read "sde3" as one word, so it missed the glued rung.
+  assert.deepEqual(signalsOf("SDE3, Payments"), ["grade_iii_plus_title"]);
+  // The screener's rule also knows "swe", which the old noun list lacked.
+  assert.deepEqual(signalsOf("Backend SWE3"), ["grade_iii_plus_title"]);
+  // Charged at the fixed heavy weight.
+  assert.equal(seniorityPenalty("SDE3, Payments", null).penalty, SENIORITY_WEIGHTS.grade_iii_plus_title);
+});
+
+test("V&V no longer penalised", () => {
+  // Verification & Validation is a discipline, not grade V: the shared rule's lookahead refuses "V&".
+  assert.deepEqual(signalsOf("Software Engineer - V&V"), []);
+  // A year span after the noun is not a grade either.
+  assert.deepEqual(signalsOf("Software Engineer 3-5 years"), []);
 });

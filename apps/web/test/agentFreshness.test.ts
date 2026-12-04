@@ -612,3 +612,16 @@ test('AGENT_CADENCE: jobs_tombstone is weekly with the keepalive threshold (204 
   // Exact shape: a weekly run plus a full missed week of slack, the same reasoning as the keepalive.
   assert.deepEqual(AGENT_CADENCE.jobs_tombstone, { expected: 'weekly', staleAfterHours: 204 });
 });
+
+// jd_refetch writes one agent_runs row per workflow run since H3 (a09f894b), so Health must judge its
+// silence; without a cadence entry the row is age_only and a dead drain never raises an alarm.
+test('AGENT_CADENCE: jd_refetch has a 30 h threshold and is no longer age_only', () => {
+  // Exact shape: 30 h is the measured worst success gap (25.1 h) plus slack, so a change is deliberate.
+  assert.deepEqual(AGENT_CADENCE.jd_refetch, { expected: 'several times a day', staleAfterHours: 30 });
+  // A fresh run must get a real verdict, not the no-judgement age_only one.
+  assert.equal(forAgent([run({ agent: 'jd_refetch' })], 'jd_refetch').verdict, 'succeeding');
+  // One millisecond past the threshold proves the cadence is actually read, not only declared.
+  const past = new Date(NOW - 30 * HOUR - 1).toISOString();
+  // A run that finished just past 30 h ago is silent: the alarm the entry exists to raise.
+  assert.equal(forAgent([run({ agent: 'jd_refetch', started_at: past, finished_at: past })], 'jd_refetch').verdict, 'silent');
+});

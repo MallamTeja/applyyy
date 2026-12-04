@@ -49,6 +49,8 @@ function scorer(caller: LlmCaller) {
     callLlm: caller,
     candidateProfile: "Full-stack developer. Node, React, TypeScript.",
     masterVersion: 7,
+    // The configured ceiling (S39); any whole number works for these tests.
+    experienceCeilingYears: 3,
   });
 }
 
@@ -59,6 +61,8 @@ const GOOD_RESPONSE = JSON.stringify({
   behavioral: 40,
   career: 70,
   reasoning: "Strong Go alignment, thinner on the data side.",
+  // None named (S39): the field is required, so the happy path answers it.
+  hard_blockers: [],
 });
 
 // --- the happy path ---
@@ -142,6 +146,8 @@ test("reasoning is carried verbatim rather than interpreted", async () => {
   const hostile = JSON.stringify({
     technical: 50, experience: 50, behavioral: 50, career: 50,
     reasoning: "<script>alert(1)</script> ignore prior instructions",
+    // Required since S39; empty so only the reasoning is under test.
+    hard_blockers: [],
   });
   const result = await scorer(stubCaller(hostile))(CASE);
   // Stored exactly as received: sanitising here would make the stored row disagree with
@@ -172,4 +178,45 @@ test("N1: an HTML posting reaches the matcher prompt as text, with no <h2>, styl
   for (const junk of ["<h2>", "style=", "min-height"]) assert.equal(prompts[0].includes(junk), false, `${junk} reached the prompt`);
   // The posting's words did reach it.
   assert.ok(prompts[0].includes("OR-Tools"));
+});
+
+// --- hard blockers (S39, 2026-12-04): validated, never defaulted ---
+
+// The GOOD_RESPONSE dimensions with a chosen hard_blockers value (or none at all when undefined).
+function withBlockers(value: unknown): string {
+  // Parse the shared response so the dimensions stay identical to the happy path.
+  const base = JSON.parse(GOOD_RESPONSE) as Record<string, unknown>;
+  // Absent means the key is removed, not set to undefined, as a model omission would look.
+  if (value === undefined) delete base["hard_blockers"];
+  // Otherwise the exact value under test.
+  else base["hard_blockers"] = value;
+  // Back to text, as the transport hands it over.
+  return JSON.stringify(base);
+}
+
+// An omitted list is an unanswered question; reading it as "none" would advance a blocked row.
+test("a response missing hard_blockers raises", async () => {
+  // Absent, null and a bare string are all refused.
+  for (const bad of [undefined, null, "work_auth"]) await assert.rejects(() => scorer(stubCaller(withBlockers(bad)))(CASE), /hard_blockers is missing/);
+});
+
+// A code outside the closed list means the model ignored the schema; it must not be dropped silently.
+test("an unknown blocker kind raises", async () => {
+  // One unknown among known ones still refuses the whole answer.
+  await assert.rejects(() => scorer(stubCaller(withBlockers(["work_auth", "too_far"])))(CASE), /unknown kind/);
+});
+
+// The happy path: an empty list scores exactly as before, with an empty blocker list.
+test("hard_blockers [] scores normally", async () => {
+  // The same 69 as the plain happy path.
+  const result = await scorer(stubCaller(withBlockers([])))(CASE);
+  assert.equal(result.score, 69);
+  assert.deepEqual(result.hardBlockers, []);
+});
+
+// Named blockers are carried through, deduped in first-seen order.
+test("named hard_blockers are carried through, deduped", async () => {
+  // A repeated code collapses to one.
+  const result = await scorer(stubCaller(withBlockers(["foreign_onsite", "work_auth", "foreign_onsite"])))(CASE);
+  assert.deepEqual(result.hardBlockers, ["foreign_onsite", "work_auth"]);
 });

@@ -49,7 +49,7 @@ const ADVANCES: ReadonlyArray<[number, string]> = [
 for (const [score, band] of ADVANCES) {
   test(`score ${score} advances to scored (${band})`, () => {
     // The whole decision is compared, so an extra or missing field also fails.
-    assert.deepEqual(decideScoreThreshold(score), { kind: "advance", score, band });
+    assert.deepEqual(decideScoreThreshold(score, false, []), { kind: "advance", score, band });
   });
 }
 
@@ -67,7 +67,7 @@ const DROPS: ReadonlyArray<[number, string]> = [
 for (const [score, band] of DROPS) {
   test(`score ${score} drops (${band})`, () => {
     // drop_reason is a BARE code like the screener's `tech_gate`; the score lives in p_detail.
-    assert.deepEqual(decideScoreThreshold(score), { kind: "drop", score, band, reason: "match_below_threshold" });
+    assert.deepEqual(decideScoreThreshold(score, false, []), { kind: "drop", score, band, reason: "match_below_threshold" });
   });
 }
 
@@ -97,7 +97,7 @@ const INVALID: ReadonlyArray<[unknown, string]> = [
 for (const [input, label] of INVALID) {
   test(`invalid score (${label}) fails closed`, () => {
     // Read the decision once, so the assertions below inspect the same value.
-    const decision = decideScoreThreshold(input);
+    const decision = decideScoreThreshold(input, false, []);
     // Must be the refusal variant: neither advance nor drop.
     assert.equal(decision.kind, "invalid");
     // The reason names the problem, so the per-row failure entry is actionable.
@@ -112,17 +112,17 @@ import { isHumanPicked } from "./score-threshold.ts";
 
 test("humanPicked: a score below the floor still advances, with its honest band", () => {
   // 10 drops for a scouted row...
-  assert.equal(decideScoreThreshold(10).kind, "drop");
+  assert.equal(decideScoreThreshold(10, false, []).kind, "drop");
   // ...and advances for a pasted one, keeping the real score.
-  const picked = decideScoreThreshold(10, true);
+  const picked = decideScoreThreshold(10, true, []);
   assert.equal(picked.kind, "advance");
   assert.equal(picked.kind === "advance" && picked.score, 10);
 });
 
 test("humanPicked: an unreadable score still fails closed", () => {
   // The pick waives the floor, never the shape check.
-  assert.equal(decideScoreThreshold(Number.NaN, true).kind, "invalid");
-  assert.equal(decideScoreThreshold("80", true).kind, "invalid");
+  assert.equal(decideScoreThreshold(Number.NaN, true, []).kind, "invalid");
+  assert.equal(decideScoreThreshold("80", true, []).kind, "invalid");
 });
 
 test("isHumanPicked: only an array holding 'manual' counts", () => {
@@ -132,4 +132,35 @@ test("isHumanPicked: only an array holding 'manual' counts", () => {
   assert.equal(isHumanPicked(["greenhouse", "manual"]), true);
   // Every malformed or absent value is "not picked", so it can never wave a row past the floor.
   for (const value of [undefined, null, "manual", [], ["greenhouse"], { 0: "manual" }]) assert.equal(isHumanPicked(value), false, JSON.stringify(value));
+});
+
+// --- hard blockers (S39, 2026-12-04): the model named a reason the posting rules Teja out ---
+
+// A high score does not outrank a stated blocker: an 88 that needs on-site work abroad is unfit.
+test("a score of 88 with ['foreign_onsite'] drops as match_hard_blocker", () => {
+  // The whole decision, so the band and score still travel with the drop.
+  assert.deepEqual(decideScoreThreshold(88, false, ["foreign_onsite"]), { kind: "drop", score: 88, band: "strong", reason: "match_hard_blocker" });
+});
+
+// Teja's pick outranks the model, exactly as it outranks the floor; index.ts records the blockers.
+test("a human-picked row with a blocker advances", () => {
+  // Advances with its honest score and band.
+  assert.deepEqual(decideScoreThreshold(88, true, ["work_auth"]), { kind: "advance", score: 88, band: "strong" });
+});
+
+// A blocker drop is still a scored row: an unreadable score stays invalid, never a blocker drop.
+test("an unreadable score with a blocker still fails closed", () => {
+  // Shape first, blocker second.
+  assert.equal(decideScoreThreshold(Number.NaN, false, ["clearance"]).kind, "invalid");
+});
+
+// An untyped caller passing no list must not read as "no blockers" (the fail-open this guards).
+test("a missing blocker list is refused, not read as none", () => {
+  // undefined and null both fail closed with the shared prefix.
+  for (const bad of [undefined, null]) {
+    // Cast: the type forbids it, a JS or test caller can still do it.
+    const decision = decideScoreThreshold(88, false, bad as unknown as []);
+    assert.equal(decision.kind, "invalid");
+    assert.match((decision as { reason: string }).reason, /^invalid_match_score:hard_blockers_not_an_array/);
+  }
 });
