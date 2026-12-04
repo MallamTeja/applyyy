@@ -9,8 +9,8 @@
  * saveBankAnswer, so the upsert body keeps one shape and never carries attested_by_human
  * or an agent key. The DB trigger decides who wrote a row, not this file. */
 
-// Value imports: the EEO list, the save-state reader, the EEO option rule and the one save path.
-import { EEO_QUESTIONS, attestationState, isSaveableEeoAnswer, saveBankAnswer } from './answerBankStore.ts';
+// Value imports: the EEO list, the save-state reader, the EEO option rule, the one save path and its kit rebuild.
+import { EEO_QUESTIONS, attestationState, isSaveableEeoAnswer, requestKitRebuild, saveBankAnswer } from './answerBankStore.ts';
 // Type only: every function here reads the loaded question shape.
 import type { BankQuestion } from './answerBankStore.ts';
 
@@ -134,12 +134,15 @@ export interface SaveResult {
 
 /** Run the planned writes one at a time through the single save path. Sequential on
  * purpose: seven small upserts, and a failure on one must not hide the others' outcomes.
- * `save` is injectable for tests; production passes nothing and gets saveBankAnswer. */
+ * `save` and `rebuild` are injectable for tests; production passes neither and gets the store's no-rebuild
+ * save plus ONE kit rebuild after the loop (P14b, 2026-12-04), not one dispatch-apply call per field. */
 export async function saveAllPlanned(
   // The output of planSaveAll.
   planned: readonly PlannedSave[],
-  // The write function; defaults to the store's, which owns the payload shape.
-  save: (question: BankQuestion, value: unknown) => Promise<{ ok: boolean; error?: string }> = saveBankAnswer,
+  // The write function; defaults to the store's (it owns the payload shape), with its per-save rebuild off.
+  save: (question: BankQuestion, value: unknown) => Promise<{ ok: boolean; error?: string }> = (q, v) => saveBankAnswer(q, v, undefined, false),
+  // The batch's one kit rebuild; the default uses the same module client as the default save above.
+  rebuild: () => Promise<unknown> = () => requestKitRebuild(),
 ): Promise<SaveResult[]> {
   // One result per planned write.
   const results: SaveResult[] = [];
@@ -155,6 +158,13 @@ export async function saveAllPlanned(
       // An unforeseen throw becomes a failed result, never a silent skip.
       results.push({ key: question.key, asks: question.asks, ok: false, error: String(err) });
     }
+  }
+  /* One rebuild when any field landed. "ok" is enough as the landed signal: a save is local-only only when the
+     client is null, and then the default rebuild's client is null too, so it returns without a call. No caller
+     reads a per-batch kitRefresh (EligibilityAnswers toasts saved/failed counts only), so none is returned. */
+  if (results.some((r) => r.ok)) {
+    // Swallowed: the answers are stored and the daily sweep still runs, so a rebuild failure never fails Save all.
+    await rebuild().catch(() => undefined);
   }
   // Every planned field has exactly one result.
   return results;

@@ -23,7 +23,7 @@ import {
   saveAllPlanned,
 } from '../src/features/settings/answerBankView.ts';
 // The real store: rows load through it and every write goes through its one save path.
-import { SEED_QUESTIONS, loadAnswerBank, saveBankAnswer } from '../src/features/settings/answerBankStore.ts';
+import { SEED_QUESTIONS, loadAnswerBank, requestKitRebuild, saveBankAnswer } from '../src/features/settings/answerBankStore.ts';
 // For the byKey helper's return type.
 import type { BankQuestion } from '../src/features/settings/answerBankStore.ts';
 
@@ -194,6 +194,69 @@ test("Save all writes only changed fields; an unchanged field isn't upserted", a
       { key: 'eeo_gender', ok: true },
     ],
   );
+});
+
+test('saveAllPlanned requests exactly one kit rebuild', async () => {
+  // P14b (2026-12-04): Save all used to make one dispatch-apply call per field; now the batch makes one.
+  const { client } = fakeClient({ data: [], error: null });
+  // Every dispatch-apply call the store makes, counted on the fake client (supabase-js returns { data, error }).
+  let invokes = 0;
+  // Added to the fake: the store's rebuild reaches the edge function through client.functions.invoke.
+  (client as unknown as { functions: unknown }).functions = {
+    // Counted, then answered in the function's own "kit started" shape.
+    invoke: async () => {
+      // One per call.
+      invokes += 1;
+      // What dispatch-apply sends for a kit-only dispatch.
+      return { data: { kit_dispatched: true }, error: null };
+    },
+  };
+  // Load first: saves are refused unless the last read succeeded.
+  const items = await loadAnswerBank(client);
+  // Two fields, both land.
+  const planned = [
+    // First write.
+    { question: byKey(items, 'located_in_country'), value: 'India' },
+    // Second write.
+    { question: byKey(items, 'employment_restrictions'), value: 'None' },
+  ];
+  // The production wiring with this client: the store's save with rebuild off, then its rebuild once.
+  const results = await saveAllPlanned(planned, (q, v) => saveBankAnswer(q, v, client, false), () => requestKitRebuild(client));
+  // Both landed, one dispatch-apply call (two before P14b: one per save).
+  assert.deepEqual([results.filter((r) => r.ok).length, invokes], [2, 1]);
+});
+
+test('saveAllPlanned makes no kit rebuild when nothing landed', async () => {
+  // Counts rebuild calls.
+  let rebuilds = 0;
+  // A clean empty read, so real question objects exist.
+  const items = await loadAnswerBank(fakeClient({ data: [], error: null }).client);
+  // One planned field.
+  const planned = [{ question: byKey(items, 'located_in_country'), value: 'India' }];
+  // A save that fails as the store does: an error value, never a throw.
+  const results = await saveAllPlanned(planned, async () => ({ ok: false, error: 'remote sync warning' }), async () => { rebuilds += 1; });
+  // Failed, and no rebuild asked.
+  assert.deepEqual([results[0]!.ok, rebuilds], [false, 0]);
+});
+
+test('saveBankAnswer with rebuild=false makes no dispatch-apply call', async () => {
+  // The store-level half of P14b: the batch's per-save calls must not dispatch on their own.
+  const { client, upserts } = fakeClient({ data: [], error: null });
+  // Counts dispatch-apply calls.
+  let invokes = 0;
+  // A counting invoke on the fake client.
+  (client as unknown as { functions: unknown }).functions = { invoke: async () => { invokes += 1; return { data: { kit_dispatched: true }, error: null }; } };
+  // Load first so the save is allowed.
+  const items = await loadAnswerBank(client);
+  // A landed remote save with rebuild off.
+  const res = await saveBankAnswer(byKey(items, 'located_in_country'), 'India', client, false);
+  // Written, ok, no kitRefresh (no rebuild was asked), no invoke.
+  assert.deepEqual([upserts.length, res.ok, 'kitRefresh' in res, invokes], [1, true, false, 0]);
+});
+
+test('requestKitRebuild with no client makes no call and says failed', async () => {
+  // A local-only tab: the batch's "any landed" check passed on local saves, and this must not claim a rebuild.
+  assert.equal(await requestKitRebuild(null), 'failed');
 });
 
 test('saveAllPlanned turns a throwing save into a failed result and keeps going', async () => {

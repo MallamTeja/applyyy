@@ -153,11 +153,11 @@ describe('finishApplied', () => {
     // Grading typed (with padding), notice left blank.
     const drafts = { [planner.questionKey(GRADING)]: '  CGPA out of 10 ', [planner.questionKey(NOTICE)]: '   ' };
     // The save choice.
-    const result = await mod.finishApplied('save', targets(), drafts, async (q, v) => { order.push('save'); return save(q, v); }, () => { order.push('mark'); }, () => { order.push('reread'); });
+    const result = await mod.finishApplied('save', targets(), drafts, async (q, v) => { order.push('save'); return save(q, v); }, () => { order.push('mark'); }, () => { order.push('reread'); }, async () => { order.push('rebuild'); });
     // Exactly one save, trimmed, under the planner's key; blank skipped.
     assert.deepEqual(calls, [{ key: planner.questionKey(GRADING), value: 'CGPA out of 10' }]);
-    // Saved first, the bank re-read (review fix 4: a landed save always re-reads), marked last.
-    assert.deepEqual(order, ['save', 'reread', 'mark']);
+    // Saved first, the bank re-read (review fix 4: a landed save always re-reads), the one kit rebuild, marked last.
+    assert.deepEqual(order, ['save', 'reread', 'rebuild', 'mark']);
     // The result says so.
     assert.deepEqual([result.saved, result.failed, result.error], [1, [], null]);
   });
@@ -173,7 +173,7 @@ describe('finishApplied', () => {
     // The save choice.
     // Counts re-reads.
     let reread = 0;
-    const result = await mod.finishApplied('save', targets(), drafts, save, () => { marked += 1; }, () => { reread += 1; });
+    const result = await mod.finishApplied('save', targets(), drafts, save, () => { marked += 1; }, () => { reread += 1; }, async () => undefined);
     // Both tried, one failed, by label, no mark, one re-read for the landed one, and the store's words carried (fix 5).
     assert.deepEqual([calls.length, result.saved, result.failed, marked, reread, result.error], [2, 1, [NOTICE], 0, 1, 'remote sync warning']);
   });
@@ -187,9 +187,65 @@ describe('finishApplied', () => {
     // Typed answers are present but skipped.
     const drafts = { [planner.questionKey(GRADING)]: 'CGPA' };
     // The skip choice.
-    await mod.finishApplied('skip', targets(), drafts, save, () => { marked += 1; }, () => undefined);
+    await mod.finishApplied('skip', targets(), drafts, save, () => { marked += 1; }, () => undefined, async () => undefined);
     // No save, one mark.
     assert.deepEqual([calls.length, marked], [0, 1]);
+  });
+
+  // P14b (2026-12-04): the batch makes one dispatch-apply call, not one per landed save.
+  it('finishApplied requests exactly one kit rebuild for N landed saves', async () => {
+    // A recording save; both answers land.
+    const { calls, save } = fakeSave();
+    // Counts rebuild calls.
+    let rebuilds = 0;
+    // Both typed, so N = 2.
+    const drafts = { [planner.questionKey(GRADING)]: 'CGPA', [planner.questionKey(NOTICE)]: '30 days' };
+    // The save choice.
+    await mod.finishApplied('save', targets(), drafts, save, () => undefined, () => undefined, async () => { rebuilds += 1; });
+    // Two saves, ONE rebuild.
+    assert.deepEqual([calls.length, rebuilds], [2, 1]);
+  });
+
+  // Nothing landed: nothing changed in the bank the worker reads, so no rebuild.
+  it('no rebuild when nothing landed', async () => {
+    // Every save fails.
+    const { calls, save } = fakeSave([planner.questionKey(GRADING), planner.questionKey(NOTICE)]);
+    // Counts rebuild calls.
+    let rebuilds = 0;
+    // Both typed, both fail.
+    const drafts = { [planner.questionKey(GRADING)]: 'CGPA', [planner.questionKey(NOTICE)]: '30 days' };
+    // The save choice.
+    await mod.finishApplied('save', targets(), drafts, save, () => undefined, () => undefined, async () => { rebuilds += 1; });
+    // Two tries, zero rebuilds.
+    assert.deepEqual([calls.length, rebuilds], [2, 0]);
+  });
+
+  // Skip writes nothing, so it asks for nothing.
+  it('skip makes no rebuild', async () => {
+    // A recording save.
+    const { save } = fakeSave();
+    // Counts rebuild calls.
+    let rebuilds = 0;
+    // A typed answer that skip ignores.
+    const drafts = { [planner.questionKey(GRADING)]: 'CGPA' };
+    // The skip choice.
+    await mod.finishApplied('skip', targets(), drafts, save, () => undefined, () => undefined, async () => { rebuilds += 1; });
+    // No rebuild.
+    assert.equal(rebuilds, 0);
+  });
+
+  // A rebuild that rejects never fails the capture: the answers are stored, the mark still happens.
+  it('a failed rebuild still marks applied', async () => {
+    // A recording save; it lands.
+    const { save } = fakeSave();
+    // Counts mark calls.
+    let marked = 0;
+    // One typed answer.
+    const drafts = { [planner.questionKey(GRADING)]: 'CGPA' };
+    // A rebuild that rejects, as a network drop past the store's own catch would.
+    const result = await mod.finishApplied('save', targets(), drafts, save, () => { marked += 1; }, () => undefined, async () => { throw new Error('offline'); });
+    // Saved, marked, no error surfaced.
+    assert.deepEqual([result.saved, marked, result.error], [1, 1, null]);
   });
 });
 

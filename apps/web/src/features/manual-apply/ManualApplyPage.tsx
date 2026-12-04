@@ -61,7 +61,7 @@ import { botCantApplyReasons, captureTargets, captureWaiting, finishApplied, isB
 // Type only: one open question.
 import type { OpenQuestion } from './botCantApply';
 // The Answer bank's own read and browser save: no agent key, so the trigger stamps the answer as Teja's (attested).
-import { loadAnswerBank, saveBankAnswer } from '../settings/answerBankStore';
+import { loadAnswerBank, requestKitRebuild, saveBankAnswer } from '../settings/answerBankStore';
 // Type only: the loaded bank's question shape.
 import type { BankQuestion } from '../settings/answerBankStore';
 // The pure rules behind the preview toggle and the select-choices display.
@@ -591,8 +591,9 @@ export function KitCard(props: { readonly row: ManualApplyRow; readonly kit: Kit
     // try/finally so the guard and the buttons always release.
     try {
       // The browser save (no agent key, so the trigger stamps it attested), a bank re-read after any landed save,
-      // then the mark when all landed.
-      const result = await finishApplied(choice, targets, drafts, saveBankAnswer, markApplied, () => answers?.onSaved());
+      // then the mark when all landed. Each save asks for no kit rebuild (rebuild=false); finishApplied makes the one
+      // rebuild for the batch. Both use the same `supabase` client, so a local-only tab makes no rebuild call either.
+      const result = await finishApplied(choice, targets, drafts, (q, v) => saveBankAnswer(q, v, supabase, false), markApplied, () => answers?.onSaved(), () => requestKitRebuild(supabase));
       // Shown in the panel; empty clears an earlier failure.
       setCaptureFailed({ labels: result.failed, error: result.error });
     } finally {

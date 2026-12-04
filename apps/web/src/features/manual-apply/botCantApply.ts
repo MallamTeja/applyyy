@@ -227,6 +227,9 @@ export async function finishApplied(
   mark: () => void,
   // The page's bank re-read, after any landed save.
   reread: () => void,
+  // The ONE kit rebuild for the whole batch (requestKitRebuild in the page, a fake in the test). Required, not
+  // defaulted: `save` must be a no-rebuild save, and a forgotten rebuild here would silently leave kits stale.
+  rebuild: () => Promise<unknown>,
 ): Promise<{ readonly saved: number; readonly failed: readonly string[]; readonly error: string | null }> {
   // Skip: no bank write at all.
   if (choice === 'skip') {
@@ -241,9 +244,8 @@ export async function finishApplied(
   const failed: string[] = [];
   // The store's first failure text, shown in the alert so Teja knows what broke (a blocked read, a sync error).
   let error: string | null = null;
-  /* Sequential only for simplicity: order does not matter. Each landed remote save calls dispatch-apply once, so
-     N answers make N calls; apply-kit.yml's concurrency group (applyy-apply-kit) keeps 1 running + 1 pending, so
-     the extra cost is ~0 minutes. Batching them needs a change in answerBankStore.ts: a follow-up, not this file. */
+  /* Sequential only for simplicity: order does not matter. `save` makes no kit rebuild of its own (the page passes
+     saveBankAnswer with rebuild=false, P14b 2026-12-04), so N answers make ONE dispatch-apply call, after the loop. */
   for (const q of targets) {
     // Trimmed draft; '' when untouched.
     const value = (drafts[q.key] ?? '').trim();
@@ -260,6 +262,13 @@ export async function finishApplied(
   }
   // Any landed: re-read, so the bank and the panel show what is stored.
   if (saved > 0) reread();
+  /* One rebuild for the batch, only when a save landed. "saved > 0" is enough, no landed-remote signal needed:
+     a save is local-only only when the client is null, and the page's rebuild uses the same module client, so
+     requestKitRebuild(null) returns without a call. A signed-in tab's client is never null. */
+  if (saved > 0) {
+    // Swallowed: the answers are stored and the daily sweep still runs, so a rebuild failure never fails the capture.
+    await rebuild().catch(() => undefined);
+  }
   // Marked only when nothing failed, so the failure stays on screen.
   if (failed.length === 0) mark();
   // Both counts and the first error back to the panel.

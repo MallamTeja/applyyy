@@ -639,8 +639,12 @@ export async function saveBankAnswer(
   newValue: unknown,
   // Injectable for tests, same as loadAnswerBank.
   client: SupabaseClient | null = supabase,
-  // kitRefresh: present only after a remote write landed (peer 4, 2026-11-08), so a caller can say whether
-  // the kit rebuild started; absent for a local-only save or a failure.
+  // false for a batch (P14b, 2026-12-04): a loop of N saves would make N dispatch-apply calls, so the batch
+  // (finishApplied, saveAllPlanned) passes false and calls requestKitRebuild ONCE after its loop.
+  // Defaulted true so the single per-field Saves (Manual apply card, Answer bank row) keep their one rebuild.
+  rebuild: boolean = true,
+  // kitRefresh: present only when a rebuild was asked after a remote write landed (peer 4, 2026-11-08), so a
+  // caller can say whether the kit rebuild started; absent for a local-only save, a failure, or rebuild=false.
 ): Promise<{ ok: boolean; error?: string; kitRefresh?: KitRefresh }> {
   // Refuse before ANY write, local included, while the last read stands failed.
   if (lastReadError !== null) return blockedWrite();
@@ -688,6 +692,9 @@ export async function saveBankAnswer(
     }
     // The answer is in the remote bank, so ask for the kits to be rebuilt now (peer 4, 2026-11-08).
     // Only after a remote write that landed: a local-only save changes nothing the worker reads.
+    // A batch caller asked for no rebuild here: it makes the one call itself after its loop.
+    if (!rebuild) return { ok: true };
+    // A single save: its own rebuild, reported so the card can say whether it started.
     return { ok: true, kitRefresh: await requestKitRebuild(client) };
   }
 
@@ -703,8 +710,15 @@ export type KitRefresh = 'requested' | 'failed';
  * the next applier run or the 12:00 UTC cron. Here, in the one save path, so the Manual apply card and
  * the Answer bank page both trigger it. The function dispatches apply-kit.yml only, never the applier.
  * A burst of saves is coalesced by apply-kit.yml's concurrency group (one running + one pending).
- * NEVER throws and never fails the save: the answer is already stored, and the daily sweep still runs. */
-async function requestKitRebuild(client: SupabaseClient): Promise<KitRefresh> {
+ * NEVER throws and never fails the save: the answer is already stored, and the daily sweep still runs.
+ * Exported (P14b, 2026-12-04) so a batch of saves makes ONE call after its loop instead of one per save. */
+export async function requestKitRebuild(
+  // Defaulted to the same module client saveBankAnswer defaults to, so a batch's saves and its rebuild agree.
+  client: SupabaseClient | null = supabase,
+): Promise<KitRefresh> {
+  // No client: every save in that tab was local-only, so nothing the worker reads changed. 'failed' (not
+  // started) with no network call, rather than a third union member: the closed union stays as callers read it.
+  if (client === null) return 'failed';
   // A thrown invoke (network drop) is "failed", never an exception out of a save that worked.
   try {
     // The exact body the function reads as kit-only; anything looser keeps its approve path.
