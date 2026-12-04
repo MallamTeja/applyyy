@@ -178,6 +178,10 @@ export const STATUS_TRANSITIONS: readonly StatusTransition[] = [
   { from: 'applied', to: 'oa_pending', allowedAgents: ['tracker', 'human'], note: 'Assessment invite arrived without a screening step.' },
   { from: 'applied', to: 'interview', allowedAgents: ['tracker', 'human'], note: 'Interview invite arrived directly.' },
   { from: 'applied', to: 'rejected', allowedAgents: ['tracker', 'human'], note: 'Rejection email.' },
+  // Mirror of migration 20261204140000 (2026-12-04, S38/P5), gated on Teja's OK: commit only TOGETHER with it.
+  // Human-only: a machine must never un-apply a submitted row; `rejected` would fake rejection stats.
+  // Forward by enum order (dropped_filter sorts after applied), so the twelve-backward-edges pin is unchanged.
+  { from: 'applied', to: 'dropped_filter', allowedAgents: ['human'], note: 'Human cleanup: never a real application (duplicate or not an application); drop_reason says which.' },
   { from: 'employer_screening', to: 'oa_pending', allowedAgents: ['tracker', 'human'], note: 'Assessment sent.' },
   { from: 'employer_screening', to: 'interview', allowedAgents: ['tracker', 'human'], note: 'Advanced to interview.' },
   { from: 'employer_screening', to: 'rejected', allowedAgents: ['tracker', 'human'], note: 'Rejected at screening.' },
