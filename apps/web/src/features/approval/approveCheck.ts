@@ -6,18 +6,23 @@
  * and since 2026-10-09 the worker submits an approved row by itself. So the only moment left to show
  * "this resume now says something your master does not" is the Approve click.
  *
- * WHY THE AUDITOR'S OWN FUNCTION. auditApplication is imported by relative path, as aiEdit.ts already
+ * WHY THE AUDITOR'S OWN FUNCTION. auditApplicationAt is imported by relative path, as aiEdit.ts already
  * imports the detector, so this check and the auditor can never disagree about what is grounded. It
  * gets the auditor's inputs too: the stored resume, its tailor refs, and the master the row is pinned
  * to NOW (an attest re-pins the row to a new master version that has the skill).
+ *
+ * WHY THE CLOCK IS A PARAMETER. Brief 5 B.2 (2026-12-04): an in-progress degree printed without "expected" reads
+ * as finished, and "in progress" means end_date after the audit moment. The auditor runs auditApplicationAt with
+ * new Date(); this check must too, or Approve would pass what the auditor flags. `asOf` defaults to now, read once
+ * per check, and a test pins it. An invalid Date makes the detector throw, which reads as 'unverified' below.
  *
  * WHY IT FAILS CLOSED. Missing or malformed data becoming an answer is this repo's recurring bug
  * (CLAUDE.md §6). Every way the check cannot run, and every answer of the wrong shape, is
  * 'unverified', which holds the approval exactly like a finding. Nothing here returns 'clean'
  * except a well-formed clean verdict with zero findings. */
 
-// The auditor's verdict function: the same code that set this row's audit status at tailoring.
-import { auditApplication } from '../../../../../supabase/functions/_shared/audit/audit.ts';
+// The auditor's verdict function with its time-dependent checks: the same call that set this row's audit status.
+import { auditApplicationAt } from '../../../../../supabase/functions/_shared/audit/audit.ts';
 // The contract types the auditor reads; the web and the edge share them.
 import type { MasterProfile, ResolvedResume, TailoredProfile } from '../../data/contract';
 
@@ -46,7 +51,8 @@ export type ApproveCheck =
 export type ApproveHold = Exclude<ApproveCheck, { readonly kind: 'clean' }>;
 
 // The auditor's signature, so a test can hand in a wrong-shaped answer through the same seam.
-type Audit = (master: MasterProfile, resume: ResolvedResume, tailorRefs?: TailoredProfile | null) => unknown;
+// asOf is REQUIRED here, so no seam can drop the date and silently skip the B.2 credential checks.
+type Audit = (master: MasterProfile, resume: ResolvedResume, tailorRefs: TailoredProfile | null, jobDescription: string | null, asOf: Date) => unknown;
 
 /* A plain object (not null, not an array): the only shape a finding or an outcome can have. */
 function isRecord(value: unknown): value is Record<string, unknown> {
@@ -68,12 +74,14 @@ function unverified(why: string): ApproveCheck {
 
 /* Re-run the auditor over the row as stored now. `master` is the row's CURRENT pinned master (the
    page's RowSource.master, which an attest replaces), `resume` the stored tailored_profile, and
-   `tailorRefs` the stored tailor_refs as loaded (untyped JSON). `audit` defaults to the auditor. */
+   `tailorRefs` the stored tailor_refs as loaded (untyped JSON). `audit` defaults to the auditor, `asOf` to now. */
 export function checkBeforeApprove(
   master: MasterProfile | undefined,
   resume: ResolvedResume | undefined,
   tailorRefs: unknown,
-  audit: Audit = auditApplication,
+  audit: Audit = auditApplicationAt,
+  // The audit moment for B.2; a default parameter is evaluated per call, so each click reads the clock once.
+  asOf: Date = new Date(),
 ): ApproveCheck {
   // No master: nothing to check the words against.
   if (master === undefined || master === null) return unverified('this page has no master profile for this resume.');
@@ -84,8 +92,9 @@ export function checkBeforeApprove(
   // The auditor's answer, or the reason it could not give one.
   let outcome: unknown;
   try {
-    // The same call the auditor makes, on the same three inputs.
-    outcome = audit(master, resume, (tailorRefs ?? null) as TailoredProfile | null);
+    // The auditor's call. No job description: the page does not hold it, so the dropped-keyword check stays off as
+    // before. asOf turns on the credential-completion checks.
+    outcome = audit(master, resume, (tailorRefs ?? null) as TailoredProfile | null, null, asOf);
   } catch (error) {
     // A throw is "could not check", never "nothing found".
     return unverified(`the check stopped with an error: ${error instanceof Error ? error.message : String(error)}`);

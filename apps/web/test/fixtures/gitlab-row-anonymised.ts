@@ -283,7 +283,9 @@ export const STORED_TAILORED_PROFILE: Record<string, unknown> = {
       "field": "Computer Science & Data Science (CSD)",
       "degree": "B.Tech",
       "bullets": [],
-      "end_display": "2027",
+      // Was "2027" as read 2026-10-08. Brief 5 B.2 flags an unmarked in-progress degree, so both sides carry the
+      // live v53+ form; tailored and master must match exactly or date_not_verbatim fires.
+      "end_display": "Sep 2027 (expected)",
       "institution": "Example Institute of Technology",
       "grade_display": null,
       "start_display": "2024"
@@ -586,9 +588,12 @@ export const MASTER_V2: Record<string, unknown> = {
       "field": "Computer Science & Data Science (CSD)",
       "degree": "B.Tech",
       "bullets": [],
-      "end_date": "2027-06-01",
+      // Moved with end_display (B.2 compares the summary's stated month to this date): live v53+ master value.
+      "end_date": "2027-09-01",
       "start_date": "2024-08-01",
-      "end_display": "2027",
+      // Was "2027" as read 2026-10-08. Brief 5 B.2 flags an unmarked in-progress degree, so both sides carry the
+      // live v53+ form; tailored and master must match exactly or date_not_verbatim fires.
+      "end_display": "Sep 2027 (expected)",
       "institution": "Example Institute of Technology",
       "grade_display": null,
       "start_display": "2024"

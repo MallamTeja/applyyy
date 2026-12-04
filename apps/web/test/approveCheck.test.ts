@@ -195,6 +195,48 @@ describe('checkBeforeApprove', () => {
     assert.equal(checkBeforeApprove(master!, edited as never, live.TAILOR_REFS).kind, 'flagged');
   });
 
+  /* Brief 5 B.2 (2026-12-04): the auditor flags an in-progress degree printed without "expected"; Approve must too,
+     or an edited row passes here what the auditor would hold. The live row, summary in master wording (clean as
+     above), with the clock pinned before graduation so the result does not change with the date the suite runs. */
+  async function liveRowClean() {
+    // The live row's three jsonb values.
+    const live = await import('./fixtures/gitlab-row-anonymised.ts');
+    // Parsed through the page's own master gate.
+    const master = (await import('../src/features/approval/tailoredEdits.ts')).masterFromRow(live.MASTER_V2)!;
+    // The stored resume, with the three v2-era summary phrases in master wording (the clean shape above).
+    const stored = structuredClone(live.STORED_TAILORED_PROFILE) as { summary: string; education: { end_display: string }[] };
+    // Same three replacements as the live-row test, so the education entry is the only thing judged differently.
+    stored.summary = stored.summary.replace('Software engineer', 'Full Stack AI Engineer').replace('containerized architectures', 'containerized services').replace('practical integration', 'integration');
+    // All three, for the tests below to vary.
+    return { master, stored, refs: live.TAILOR_REFS };
+  }
+  // Before the fixture's end_date (2027-09-01): the degree is in progress.
+  const BEFORE_GRADUATION = new Date('2026-12-04T00:00:00Z');
+
+  it('Approve re-check flags a bare 2027 end on an in-progress degree (B.2)', async () => {
+    // The clean live row.
+    const { master, stored, refs } = await liveRowClean();
+    // The pre-v53 form on BOTH sides, so date_not_verbatim stays quiet and only B.2 can fire.
+    stored.education[0]!.end_display = '2027';
+    // The master's copy, changed the same way.
+    const bare = structuredClone(master);
+    // A bare year, no in-progress marker.
+    bare.education[0]!.end_display = '2027';
+    // Re-checked at the pinned moment.
+    const check = checkBeforeApprove(bare, stored as never, refs, undefined, BEFORE_GRADUATION);
+    // Held with exactly the B.2 finding on the education end; an audit that skips B.2 (the deleted auditApplication) leaves this row clean.
+    assert.ok(check.kind === 'flagged' && check.findings.length === 1 && check.findings[0]!.path === 'education[0].end_display' && /no in-progress marker/.test(check.findings[0]!.reason), JSON.stringify(check));
+  });
+
+  it('Approve re-check passes the expected-marked degree', async () => {
+    // The clean live row, which prints "Sep 2027 (expected)".
+    const { master, stored, refs } = await liveRowClean();
+    // Clean at the pinned moment: the marker satisfies B.2.
+    assert.deepEqual(checkBeforeApprove(master, stored as never, refs, undefined, BEFORE_GRADUATION), { kind: 'clean' });
+    // An invalid date never skips B.2 silently: the detector refuses it, which holds the row.
+    assert.equal(checkBeforeApprove(master, stored as never, refs, undefined, new Date(Number.NaN)).kind, 'unverified');
+  });
+
   // The answer's shape is checked, not trusted: a lenient read of a bad answer is the fail-open.
   it('reads an answer of the wrong shape, or a verdict its findings contradict, as unverified', () => {
     // A finding with no claim.

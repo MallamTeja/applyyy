@@ -9,7 +9,7 @@
 //
 // Workflow Pipeline Steps per Application:
 //   1. Parse `tailored_profile` (ResolvedResume) and `tailor_refs` (TailoredProfile).
-//   2. Run anti-fabrication detector against master profile (`auditApplication`).
+//   2. Run anti-fabrication detector against master profile (`auditApplicationAt`).
 //   3. Write `audit_findings` array to `applications` row.
 //   4. Advance status `tailored` -> `audit_clean` or `audit_flagged` (agent: 'auditor').
 //   5. Advance status `audit_clean`/`audit_flagged` -> `awaiting_approval` (agent: 'auditor').
@@ -538,7 +538,7 @@ Deno.serve(withErrorBoundary("applyy-auditor", async (req: Request): Promise<Res
       // THE CONTENT-RULES GATE (Teja, 2026-11-08): a resume that breaks the content rules (3 projects, a thin
       // Aczen entry, too few certifications...) never reaches a human. It runs HERE, not with the job pre-gate
       // above, because every floor is min(rule, master) and the pinned master only exists from this line on;
-      // it still runs before auditApplication and before any `awaiting_approval` hop below. A malformed resume
+      // it still runs before auditApplicationAt and before any `awaiting_approval` hop below. A malformed resume
       // or master throws inside it, which the catch below turns into a reported per-row failure, never a pass.
       const contentDrop = auditorContentRulesDrop(resume, pinned.master);
       // Broken rules: off the queue through the auditor's one non-audit exit, like the pre-gate.

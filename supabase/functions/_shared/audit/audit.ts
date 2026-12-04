@@ -38,36 +38,21 @@ export interface AuditOutcome {
 }
 
 /**
- * Audit an application by comparing its tailored profile against the master profile.
+ * Audit an application by comparing its tailored profile against the master profile, at a given moment.
+ *
+ * THE ONLY ENTRY POINT (P10, 2026-12-04). The auditor, the web Approve re-check and the retailor script all call this.
+ * `asOf` is REQUIRED because the credential-completion check (brief 5 B.2: an education entry still in progress at
+ * `asOf` must say so, and the summary must agree) depends on when the audit runs. A second, date-free entry point
+ * existed until P10 and skipped that check, so a caller holding it read "clean" on a row the auditor would flag
+ * (CLAUDE.md section 6: a convenience path collapses the check). audit.test.ts asserts it stays deleted.
  *
  * @param master Pinned MasterProfile from database.
  * @param resume ResolvedResume sitting in application's tailored_profile column.
- * @param tailorRefs Optional raw TailoredProfile from application's tailor_refs column.
- * @param jobDescription The posting the row was tailored for (jobs.description_raw), or null/absent
- *   when unknown; only the jd_keyword_dropped check reads it (P2 #17, 2026-11-07).
- * @returns AuditOutcome containing status ('audit_clean' or 'audit_flagged') and findings.
- */
-export function auditApplication(
-  master: MasterProfile,
-  resume: ResolvedResume,
-  tailorRefs?: TailoredProfile | null,
-  // Optional so every existing caller keeps its exact behaviour; the auditor passes it.
-  jobDescription?: string | null,
-): AuditOutcome {
-  // Execute anti-fabrication detection logic across all profile nodes, plus the dropped-keyword check
-  return verdictOf(detectAuditFindings(master, resume, tailorRefs, jobDescription));
-}
-
-/**
- * auditApplication plus the checks that depend on WHEN the audit runs (brief 5 B.2, 2026-12-04: an education entry
- * still in progress at `asOf` must say so, and the summary must agree). The auditor calls this one.
- *
- * WHY A SECOND FUNCTION, NOT A 5TH PARAMETER. `asOf` is REQUIRED here: an optional one would let a caller that forgot
- * it skip the check silently and read "clean" (CLAUDE.md section 6). auditApplication keeps its exact signature
- * because callers outside the edge functions use it (the web Approve re-check passes it as a 3-parameter function);
- * moving them here is their owners' change, with their fixtures' expectations.
- *
+ * @param tailorRefs Raw TailoredProfile from application's tailor_refs column, or null when the row has none.
+ * @param jobDescription The posting the row was tailored for (jobs.description_raw), or null when unknown;
+ *   only the jd_keyword_dropped check reads it (P2 #17, 2026-11-07).
  * @param asOf The audit moment, injected by the caller (no clock is read below this line).
+ * @returns AuditOutcome containing status ('audit_clean' or 'audit_flagged') and findings.
  */
 export function auditApplicationAt(
   master: MasterProfile,
@@ -80,7 +65,7 @@ export function auditApplicationAt(
   return verdictOf([...detectAuditFindings(master, resume, tailorRefs, jobDescription), ...detectCredentialCompletion(master, resume, asOf)]);
 }
 
-// One verdict rule for both entry points, so they can never disagree on what "clean" means.
+// The verdict rule, kept apart so "clean" is defined in one place: zero findings of any kind.
 function verdictOf(findings: AuditFinding[]): AuditOutcome {
   // Profile is clean if zero findings were detected
   const isClean = findings.length === 0;
@@ -95,6 +80,3 @@ function verdictOf(findings: AuditFinding[]): AuditOutcome {
     findings,
   };
 }
-
-// Re-export detectAuditFindings helper for direct consumer access
-export { detectAuditFindings } from "./detector.ts";

@@ -31,7 +31,15 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 
 // Import auditor orchestrator function under test
-import { auditApplication } from "./audit.ts";
+import { auditApplicationAt } from "./audit.ts";
+
+// The whole module as a namespace, so the "one entry point" test can see every export, including a restored old one.
+import * as auditModule from "./audit.ts";
+
+// Pinned audit moment for every call: a fixed date keeps these tests from changing verdict as the calendar moves
+// (the B.2 credential check reads asOf). 2026-12-04 is the day P10 removed the date-free entry point; the fixtures'
+// education ends with end_display "2026" and no ISO end_date, which this date does not turn into a finding.
+const AS_OF = new Date("2026-12-04T00:00:00Z");
 
 // Import shared contract interfaces for MasterProfile, ResolvedResume, and TailoredProfile
 import type { MasterProfile, ResolvedResume, TailoredProfile } from "../contracts/shared-types.ts";
@@ -541,10 +549,10 @@ function createCleanTailorRefs(): TailoredProfile {
 // Test steps:
 //   - Step 1: Create a clean ResolvedResume matching TEST_MASTER nodes.
 //   - Step 2: Create clean TailoredProfile refs matching TEST_MASTER nodes.
-//   - Step 3: Run auditApplication with master, resume, and refs.
+//   - Step 3: Run auditApplicationAt with master, resume, and refs.
 //   - Step 4: Verify that outcome is clean, status is 'audit_clean', and findings list is empty.
 // ============================================================================
-test("auditApplication accepts clean grounded profile", () => {
+test("auditApplicationAt accepts clean grounded profile", () => {
   // Construct clean resume fixture object from factory
   const resume = createCleanResume();
 
@@ -552,7 +560,7 @@ test("auditApplication accepts clean grounded profile", () => {
   const refs = createCleanTailorRefs();
 
   // Audit application using auditor orchestrator function
-  const outcome = auditApplication(TEST_MASTER, resume, refs);
+  const outcome = auditApplicationAt(TEST_MASTER, resume, refs, null, AS_OF);
 
   // Assert outcome isClean boolean property is strictly equal to true
   assert.equal(outcome.isClean, true);
@@ -573,7 +581,7 @@ test("auditApplication accepts clean grounded profile", () => {
 //   - Auditor checks master.skills map and finds no matching entry for "s-fake-docker".
 //   - Auditor flags application as 'audit_flagged' and adds an 'unresolved_ref' finding.
 // ============================================================================
-test("auditApplication flags unresolved skill reference", () => {
+test("auditApplicationAt flags unresolved skill reference", () => {
   // Construct clean resume fixture object
   const resume = createCleanResume();
 
@@ -588,7 +596,7 @@ test("auditApplication flags unresolved skill reference", () => {
   });
 
   // Audit application using auditor orchestrator function
-  const outcome = auditApplication(TEST_MASTER, resume);
+  const outcome = auditApplicationAt(TEST_MASTER, resume, null, null, AS_OF);
 
   // Assert outcome isClean boolean is false
   assert.equal(outcome.isClean, false);
@@ -615,7 +623,7 @@ test("auditApplication flags unresolved skill reference", () => {
 //   - Auditor checks master bullets index and finds no matching bullet ID.
 //   - Auditor flags application as 'audit_flagged' and adds an 'unresolved_ref' finding.
 // ============================================================================
-test("auditApplication flags unresolved bullet reference", () => {
+test("auditApplicationAt flags unresolved bullet reference", () => {
   // Construct clean resume fixture object
   const resume = createCleanResume();
 
@@ -630,7 +638,7 @@ test("auditApplication flags unresolved bullet reference", () => {
   });
 
   // Audit application using auditor orchestrator function
-  const outcome = auditApplication(TEST_MASTER, resume);
+  const outcome = auditApplicationAt(TEST_MASTER, resume, null, null, AS_OF);
 
   // Assert outcome isClean boolean is false
   assert.equal(outcome.isClean, false);
@@ -657,7 +665,7 @@ test("auditApplication flags unresolved bullet reference", () => {
 //   - Auditor compares expected parent ID against actual parent ID in master profile index.
 //   - Auditor flags application as 'audit_flagged' and adds a 'misattributed_bullet' finding.
 // ============================================================================
-test("auditApplication flags misattributed bullet", () => {
+test("auditApplicationAt flags misattributed bullet", () => {
   // Construct clean resume fixture object
   const resume = createCleanResume();
 
@@ -675,7 +683,7 @@ test("auditApplication flags misattributed bullet", () => {
   ];
 
   // Audit application using auditor orchestrator function
-  const outcome = auditApplication(TEST_MASTER, resume);
+  const outcome = auditApplicationAt(TEST_MASTER, resume, null, null, AS_OF);
 
   // Assert outcome isClean boolean is false
   assert.equal(outcome.isClean, false);
@@ -714,7 +722,7 @@ test("auditApplication flags misattributed bullet", () => {
 //   - Auditor extracts metrics from reworded text and checks against master bullet text.
 //   - Auditor flags metric "5000" as ungrounded and adds an 'unfaithful_rewording' finding.
 // ============================================================================
-test("auditApplication flags invented metric", () => {
+test("auditApplicationAt flags invented metric", () => {
   // Construct clean resume fixture object
   const resume = createCleanResume();
 
@@ -722,7 +730,7 @@ test("auditApplication flags invented metric", () => {
   resume.experience[0]!.bullets[0]!.text = "Built a REST API with Express and Node.js for a college event portal, handling 5000 users";
 
   // Audit application using auditor orchestrator function
-  const outcome = auditApplication(TEST_MASTER, resume);
+  const outcome = auditApplicationAt(TEST_MASTER, resume, null, null, AS_OF);
 
   // Assert outcome isClean boolean is false
   assert.equal(outcome.isClean, false);
@@ -749,7 +757,7 @@ test("auditApplication flags invented metric", () => {
 //   - Auditor checks tokens against allowable rhetorical words and master profile tokens.
 //   - Auditor flags "docker" as ungrounded technology token and adds an 'unfaithful_rewording' finding.
 // ============================================================================
-test("auditApplication flags ungrounded technology token", () => {
+test("auditApplicationAt flags ungrounded technology token", () => {
   // Construct clean resume fixture object
   const resume = createCleanResume();
 
@@ -757,7 +765,7 @@ test("auditApplication flags ungrounded technology token", () => {
   resume.experience[0]!.bullets[0]!.text = "Built a REST API with Express, Node.js and Docker for a college event portal, handling 500 users";
 
   // Audit application using auditor orchestrator function
-  const outcome = auditApplication(TEST_MASTER, resume);
+  const outcome = auditApplicationAt(TEST_MASTER, resume, null, null, AS_OF);
 
   // Assert outcome isClean boolean is false
   assert.equal(outcome.isClean, false);
@@ -784,7 +792,7 @@ test("auditApplication flags ungrounded technology token", () => {
 //   - Auditor checks summary refs against master index node IDs.
 //   - Auditor flags summary reference as ungrounded and adds a 'summary_unsupported' finding.
 // ============================================================================
-test("auditApplication flags summary referencing missing node ID", () => {
+test("auditApplicationAt flags summary referencing missing node ID", () => {
   // Construct clean resume fixture object
   const resume = createCleanResume();
 
@@ -798,7 +806,7 @@ test("auditApplication flags summary referencing missing node ID", () => {
   ];
 
   // Audit application with bad summary ref declaration
-  const outcome = auditApplication(TEST_MASTER, resume, refs);
+  const outcome = auditApplicationAt(TEST_MASTER, resume, refs, null, AS_OF);
 
   // Assert outcome isClean boolean is false
   assert.equal(outcome.isClean, false);
@@ -853,7 +861,7 @@ test("detectAuditFindings ignores a master_text carried in the resume", () => {
   // And the carried copy made to agree with it: the only thing that changed vs that test.
   resume.experience[0]!.bullets[0]!.master_text = inflated;
   // Audited against the master profile, which still says 500.
-  const outcome = auditApplication(TEST_MASTER, resume);
+  const outcome = auditApplicationAt(TEST_MASTER, resume, null, null, AS_OF);
   // The carried copy must not launder the claim.
   assert.equal(outcome.status, "audit_flagged");
   // Named for the metric, as the master is what it was compared against.
@@ -883,7 +891,7 @@ test("jd_keyword_dropped: a posting keyword the master bullet had and the tailor
   // The master says Kafka; the clean resume's bullet text does not.
   const master = masterWithBulletText("Built a REST API with Express and Node.js on Kafka for a college event portal, handling 500 users");
   // A posting that asks for Kafka.
-  const outcome = auditApplication(master, createCleanResume(), null, "We stream events through Kafka.");
+  const outcome = auditApplicationAt(master, createCleanResume(), null, "We stream events through Kafka.", AS_OF);
   // Exactly one finding, of the new kind, naming the keyword and the bullet it was dropped from.
   assert.deepEqual(outcome.findings.map((f) => [f.kind, f.path]), [["jd_keyword_dropped", "experience[0].bullets[0]"]]);
   // The reason names the dropped keyword, so the reviewer knows what to put back.
@@ -901,7 +909,7 @@ test("jd_keyword_dropped control: a keyword the posting does not name may be dro
   // The same master and resume.
   const master = masterWithBulletText("Built a REST API with Express and Node.js on Kafka for a college event portal, handling 500 users");
   // A posting about Node.js and Express only; both are still in the tailored bullet.
-  const outcome = auditApplication(master, createCleanResume(), null, "Node.js and Express backend.");
+  const outcome = auditApplicationAt(master, createCleanResume(), null, "Node.js and Express backend.", AS_OF);
   // Clean.
   assert.deepEqual(outcome.findings, []);
 });
@@ -911,7 +919,7 @@ test("jd_keyword_dropped control: a master C and a C++ posting give no finding",
   // The master mentions C; the tailored bullet does not.
   const master = masterWithBulletText("Built a REST API with Express and Node.js in C for a college event portal, handling 500 users");
   // The posting names only C++.
-  const outcome = auditApplication(master, createCleanResume(), null, "Systems work in C++.");
+  const outcome = auditApplicationAt(master, createCleanResume(), null, "Systems work in C++.", AS_OF);
   // Nothing dropped: the master never said C++.
   assert.deepEqual(outcome.findings, []);
 });
@@ -921,7 +929,7 @@ test("jd_keyword_dropped control: with no job description the check does not run
   // Kafka dropped, but no posting to say it mattered.
   const master = masterWithBulletText("Built a REST API with Express and Node.js on Kafka for a college event portal, handling 500 users");
   // The three-argument call every older caller makes.
-  const outcome = auditApplication(master, createCleanResume(), null);
+  const outcome = auditApplicationAt(master, createCleanResume(), null, null, AS_OF);
   // Clean, as before.
   assert.deepEqual(outcome.findings, []);
 });
@@ -938,7 +946,7 @@ test("summary variant: the picked variant's summary id is a supported summary re
   // The clean refs, picking the variant and citing its summary plus a real bullet.
   const refs = { ...createCleanTailorRefs(), summary_variant: "variant-swe", summary: { text: "Software engineer who ships Node.js services.", refs: ["summary-swe", "b-exp-1"] } } as TailoredProfile;
   // Audited.
-  const outcome = auditApplication(master, createCleanResume(), refs);
+  const outcome = auditApplicationAt(master, createCleanResume(), refs, null, AS_OF);
   // No summary finding: the variant's paragraph is the owner's own text.
   assert.deepEqual(outcome.findings, []);
 });
@@ -950,7 +958,7 @@ test("summary variant control: an unpicked variant's summary id is still unsuppo
   // Cites the variant summary without picking it.
   const refs = { ...createCleanTailorRefs(), summary: { text: "Software engineer.", refs: ["summary-swe"] } } as TailoredProfile;
   // Audited.
-  const outcome = auditApplication(master, createCleanResume(), refs);
+  const outcome = auditApplicationAt(master, createCleanResume(), refs, null, AS_OF);
   // Flagged as an unsupported summary.
   assert.deepEqual(outcome.findings.map((f) => f.kind), ["summary_unsupported"]);
 });
@@ -967,7 +975,7 @@ test("summary numbers: a number no cited node states is one summary_unsupported 
   // The clean resume, whose summary now claims an audience size the master never states.
   const resume = { ...createCleanResume(), summary: "Backend engineer who served 40 engineers with Node.js and Express REST APIs." };
   // The clean refs: sum-1 and b-exp-1 exist, so only the number can be wrong.
-  const outcome = auditApplication(TEST_MASTER, resume, createCleanTailorRefs());
+  const outcome = auditApplicationAt(TEST_MASTER, resume, createCleanTailorRefs(), null, AS_OF);
   // Since S34 (2026-11-24) the summary word check also, rightly, flags the invented verb "served"; it has its own
   // tests (detector-grounding-sources.test.ts). Set aside here by its reason, so this test still pins D4 alone.
   const d4Findings = outcome.findings.filter((f) => !f.reason.startsWith("Summary contains ungrounded term"));
@@ -984,7 +992,7 @@ test("summary numbers control: a number in a cited bullet gives no finding", () 
   // The summary repeats the cited bullet's 500.
   const resume = { ...createCleanResume(), summary: "Backend engineer who built a Node.js REST API serving 500 users." };
   // Same clean refs, which cite b-exp-1.
-  const outcome = auditApplication(TEST_MASTER, resume, createCleanTailorRefs());
+  const outcome = auditApplicationAt(TEST_MASTER, resume, createCleanTailorRefs(), null, AS_OF);
   // Clean: the check ran (the test above proves it can fire) and found the number.
   assert.deepEqual(outcome.findings, []);
 });
@@ -996,7 +1004,7 @@ test("summary numbers control: a number only in an uncited node is still a findi
   // Cites only the master summary, which states no number; b-exp-1 is no longer cited.
   const refs = { ...createCleanTailorRefs(), summary: { text: resume.summary, refs: ["sum-1"] } } as TailoredProfile;
   // Audited.
-  const outcome = auditApplication(TEST_MASTER, resume, refs);
+  const outcome = auditApplicationAt(TEST_MASTER, resume, refs, null, AS_OF);
   // Flagged on the summary, naming 500: being SOMEWHERE in the master is not enough.
   assert.deepEqual(outcome.findings.map((f) => [f.kind, f.reason.includes("500")]), [["summary_unsupported", true]]);
 });
@@ -1006,7 +1014,7 @@ test("summary numbers control: no summary gives no finding", () => {
   // The clean resume with the summary removed.
   const resume = { ...createCleanResume(), summary: null };
   // Audited with the clean refs.
-  const outcome = auditApplication(TEST_MASTER, resume, createCleanTailorRefs());
+  const outcome = auditApplicationAt(TEST_MASTER, resume, createCleanTailorRefs(), null, AS_OF);
   // Clean.
   assert.deepEqual(outcome.findings, []);
 });
@@ -1023,7 +1031,7 @@ test("ref_path: a bullet finding carries the review page's ref form beside the p
   // Mutated in place: the fixture factory returns a fresh object.
   (resume.experience[0].bullets[0] as { text: string }).text = "Built a REST API with Express and Node.js for a college event portal, handling 98765 users";
   // Audited.
-  const outcome = auditApplication(TEST_MASTER, resume);
+  const outcome = auditApplicationAt(TEST_MASTER, resume, null, null, AS_OF);
   // One finding, on that bullet.
   const finding = outcome.findings[0];
   // The positional path is unchanged.
@@ -1037,7 +1045,7 @@ test("ref_path: a summary finding's ref_path is 'summary'", () => {
   // Zero summary refs, which the detector flags.
   const refs = { ...createCleanTailorRefs(), summary: { text: "Backend engineer.", refs: [] } } as TailoredProfile;
   // Audited.
-  const outcome = auditApplication(TEST_MASTER, createCleanResume(), refs);
+  const outcome = auditApplicationAt(TEST_MASTER, createCleanResume(), refs, null, AS_OF);
   // Every finding here is on the summary, keyed the page's way.
   assert.deepEqual(outcome.findings.map((f) => f.ref_path), ["summary"]);
 });
@@ -1064,7 +1072,7 @@ const untiedFindings = (findings: readonly { kind: string; reason: string }[]) =
 // THE RED-ON-REVERT TEST: remove the entry-tie check in detector.ts and this goes red.
 test("skill tie: a master skill in a bullet whose entry never mentions it is a finding naming the skill and the entry", () => {
   // React is a master skill, but only the Portfolio Site project mentions it; the Event Cell job does not.
-  const outcome = auditApplication(TEST_MASTER, resumeWithExperienceBullet("Built a REST API with Express and Node.js using React for a college event portal, handling 500 users"), null);
+  const outcome = auditApplicationAt(TEST_MASTER, resumeWithExperienceBullet("Built a REST API with Express and Node.js using React for a college event portal, handling 500 users"), null, null, AS_OF);
   // Exactly one such finding, on the bullet.
   assert.deepEqual(untiedFindings(outcome.findings).map((f) => [f.kind, (f as { path: string }).path]), [["unfaithful_rewording", "experience[0].bullets[0]"]]);
   // It names the skill and the entry, so Teja knows what to remove or confirm.
@@ -1076,7 +1084,7 @@ test("skill tie: a master skill in a bullet whose entry never mentions it is a f
 // Control: the same skill in the entry that does mention it passes (the clean project bullet names React).
 test("skill tie control: React in the Portfolio Site project, whose master bullet names React, is clean", () => {
   // The untouched clean resume: the project bullet says React and its master bullet does too.
-  const outcome = auditApplication(TEST_MASTER, createCleanResume(), null);
+  const outcome = auditApplicationAt(TEST_MASTER, createCleanResume(), null, null, AS_OF);
   // No finding at all.
   assert.deepEqual(outcome.findings, []);
 });
@@ -1084,7 +1092,7 @@ test("skill tie control: React in the Portfolio Site project, whose master bulle
 // Punctuation: "NodeJS" in the tailored bullet is the same term as the master's "Node.js".
 test("skill tie control: NodeJS and Node.js are one term, so a respelling is not an untied skill", () => {
   // The master bullet says "Node.js"; the tailored bullet respells it.
-  const outcome = auditApplication(TEST_MASTER, resumeWithExperienceBullet("Built a REST API with Express and NodeJS for a college event portal, handling 500 users"), null);
+  const outcome = auditApplicationAt(TEST_MASTER, resumeWithExperienceBullet("Built a REST API with Express and NodeJS for a college event portal, handling 500 users"), null, null, AS_OF);
   // Not reported as untied (another rule may still question the spelling; that is not this check).
   assert.deepEqual(untiedFindings(outcome.findings), []);
 });
@@ -1098,11 +1106,11 @@ test("skill tie: C++ in a bullet whose entry says only C is untied; the same ent
   // The tailored bullet claims C++.
   const claimsCpp = resumeWithExperienceBullet("Built a REST API with Express and Node.js in C++ for a college event portal, handling 500 users");
   // Flagged, naming C++.
-  assert.match(untiedFindings(auditApplication(master, claimsCpp, null).findings)[0]?.reason ?? "", /: C\+\+\./);
+  assert.match(untiedFindings(auditApplicationAt(master, claimsCpp, null, null, AS_OF).findings)[0]?.reason ?? "", /: C\+\+\./);
   // Positive control: when the entry's master bullet says C++, the same bullet is tied.
   const withCpp = { ...masterWithBulletText("Built a REST API with Express and Node.js in C++ for a college event portal, handling 500 users"), skills: master.skills } as MasterProfile;
   // No untied finding.
-  assert.deepEqual(untiedFindings(auditApplication(withCpp, claimsCpp, null).findings), []);
+  assert.deepEqual(untiedFindings(auditApplicationAt(withCpp, claimsCpp, null, null, AS_OF).findings), []);
 });
 
 // ============================================================================
@@ -1118,7 +1126,7 @@ const unknownSummaryFindings = (findings: readonly { kind: string; reason: strin
 // THE RED-ON-REVERT TEST: remove the summary-words check in detector.ts and this goes red.
 test("summary words: a technology the master never mentions is a summary_unsupported finding naming it", () => {
   // Kubernetes is in no skill, bullet or summary of the master.
-  const outcome = auditApplication(TEST_MASTER, resumeWithSummary("Backend engineer experienced with Node.js, Express and Kubernetes."), createCleanTailorRefs());
+  const outcome = auditApplicationAt(TEST_MASTER, resumeWithSummary("Backend engineer experienced with Node.js, Express and Kubernetes."), createCleanTailorRefs(), null, AS_OF);
   // One finding on the summary, of the summary's kind.
   assert.deepEqual(unknownSummaryFindings(outcome.findings).map((f) => [f.kind, (f as { path: string }).path]), [["summary_unsupported", "summary"]]);
   // Naming Kubernetes, and not the words the master does state.
@@ -1130,7 +1138,7 @@ test("summary words: a technology the master never mentions is a summary_unsuppo
 // Fail closed: with no tailor refs, D4 is skipped, but this check still runs.
 test("summary words: with no tailor refs the check still runs (fails closed, never skipped)", () => {
   // The three-argument call with null refs.
-  const outcome = auditApplication(TEST_MASTER, resumeWithSummary("Backend engineer experienced with Node.js and Kubernetes."), null);
+  const outcome = auditApplicationAt(TEST_MASTER, resumeWithSummary("Backend engineer experienced with Node.js and Kubernetes."), null, null, AS_OF);
   // Still flagged.
   assert.equal(unknownSummaryFindings(outcome.findings).length, 1);
 });
@@ -1144,15 +1152,25 @@ test("summary words: the picked variant's own paragraph vouches for its words; a
   // Picked: the variant's words are the owner's own.
   const picked = { ...createCleanTailorRefs(), summary_variant: "variant-ops", summary: { text: "Platform engineer running Kubernetes clusters.", refs: ["summary-ops"] } } as TailoredProfile;
   // No unknown-word finding.
-  assert.deepEqual(unknownSummaryFindings(auditApplication(master, resume, picked).findings), []);
+  assert.deepEqual(unknownSummaryFindings(auditApplicationAt(master, resume, picked, null, AS_OF).findings), []);
   // Not picked: Kubernetes is unknown again.
-  assert.equal(unknownSummaryFindings(auditApplication(master, resume, createCleanTailorRefs()).findings).length, 1);
+  assert.equal(unknownSummaryFindings(auditApplicationAt(master, resume, createCleanTailorRefs(), null, AS_OF).findings).length, 1);
 });
 
 // Control: the clean summary names only words the master has, including the punctuated Node.js.
 test("summary words control: Node.js and Express, both in the master, give no finding", () => {
   // The clean resume's own summary.
-  const outcome = auditApplication(TEST_MASTER, createCleanResume(), createCleanTailorRefs());
+  const outcome = auditApplicationAt(TEST_MASTER, createCleanResume(), createCleanTailorRefs(), null, AS_OF);
   // Clean.
   assert.deepEqual(outcome.findings, []);
+});
+
+// --- One entry point (P10, 2026-12-04) ------------------------------------------------------------
+// A date-free auditApplication skipped the B.2 credential check, so any caller holding it read "clean" where the
+// auditor flags. Restoring it (or making asOf optional, which drops .length to 4) must turn this test red.
+test("auditApplication no longer exists: the only entry point requires asOf", () => {
+  // Read through a string key: a typed property access would not compile once the export is gone.
+  assert.equal((auditModule as Record<string, unknown>)["auditApplication"], undefined);
+  // Five declared parameters with no default: asOf is required, so no caller can skip it.
+  assert.equal(auditModule.auditApplicationAt.length, 5);
 });

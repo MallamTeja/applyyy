@@ -29,6 +29,8 @@ import { postingText } from "../../supabase/functions/_shared/tailor/posting-tex
 import { EXPERIENCE_TITLE_ALLOW_LIST } from "../../supabase/functions/_shared/tailor/validator.ts";
 // The auditor's anti-fabrication detector, plus its master index and grounding helper for S34.
 import { bulletGroundingGaps, buildMasterIndex, detectAuditFindings } from "../../supabase/functions/_shared/audit/detector.ts";
+// The auditor's own entry point with the time-dependent checks (brief 5 B.2), so this replay flags what the auditor would.
+import { auditApplicationAt } from "../../supabase/functions/_shared/audit/audit.ts";
 // The auditor's content-rules gate (auditor/index.ts:536), which drops a row before a human sees it.
 import { auditorContentRulesDrop } from "../../supabase/functions/auditor/pregate.ts";
 // The auditor's master-facts gate (auditor/index.ts:563): employers, roles, dates, headline.
@@ -119,12 +121,14 @@ if (outcome.kind === "tailored" && resume !== null) {
   const contentDrop = auditorContentRulesDrop(resume, master);
   // Named verbatim.
   if (contentDrop !== null) fails.push(`auditor content_rules: ${contentDrop.reason}`);
-  // AUDITOR GATE 2: master facts (employer, role, dates, school, headline vs the job title).
-  const factsDrop = auditorMasterFactsDrop(resume, master, input.job.jobTitle);
+  // AUDITOR GATE 2: master facts (employer, role, dates, school, headline vs the master's held roles; no job title since S46).
+  const factsDrop = auditorMasterFactsDrop(resume, master);
   // Named verbatim.
   if (factsDrop !== null) fails.push(`auditor master_facts: ${factsDrop.reason}`);
   // THE DETECTOR: findings flag a row for review rather than fail it, so they are printed and written, not refused.
-  findings = detectAuditFindings(master, resume, outcome.refs, input.job.jobDescription);
+  // auditApplicationAt, as the auditor calls it: detectAuditFindings plus the B.2 credential-completion findings at now.
+  // Copied into a mutable array because the outcome's findings are readonly.
+  findings = [...auditApplicationAt(master, resume, outcome.refs, input.job.jobDescription, new Date()).findings];
 
   // S32 (post-mortem 2026-11-23): a JD MUST-HAVE the master holds may never be missing from the printed skills.
   // "Must-have" = jdTierOf says `required`, with the same phrases shapeSkillGroups asks about (name + profile aliases).
