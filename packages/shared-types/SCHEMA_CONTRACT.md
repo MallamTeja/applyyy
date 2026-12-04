@@ -397,11 +397,21 @@ type AuditFinding = MisattributedBulletFinding | JdKeywordDroppedFinding | Gener
 //                             + ref, claimed_parent_ref, actual_parent_ref (all required)
 // JdKeywordDroppedFinding:    kind 'jd_keyword_dropped' + keywords?: readonly string[]
 // GenericAuditFinding:        kind 'unresolved_ref' | 'unfaithful_rewording'
-//                             | 'summary_unsupported' | 'other'
+//                             | 'summary_unsupported' | 'date_not_verbatim'
+//                             | 'credential_in_progress_unmarked'
+//                             | 'completion_date_disagrees' | 'other'
 ```
 
-Source: `packages/shared-types/src/tables.ts:513` (kinds: `AUDIT_FINDING_KINDS` in
-`src/enums.ts`), verified 2026-11-08.
+The three date kinds (brief 5, 2026-12-04): `date_not_verbatim` = a printed
+`*_display` date differs from the pinned master's; `credential_in_progress_unmarked` =
+an education entry whose master `end_date` is after the audit time prints no
+"expected"/"present" marker; `completion_date_disagrees` = the summary names another
+completion date, or calls an in-progress degree finished. The in-progress state is
+INFERRED from `end_date` vs the audit time: `MasterEducation` has no explicit
+in-progress flag, which would be the stronger, declared fact.
+
+Source: `packages/shared-types/src/tables.ts:530` (kinds: `AUDIT_FINDING_KINDS` in
+`src/enums.ts`), verified 2026-12-04.
 
 `AUDIT_FINDING_KINDS` is TypeScript-only: it discriminates one element of the
 `applications.audit_findings` jsonb **array**, and a row-level enum column cannot type a

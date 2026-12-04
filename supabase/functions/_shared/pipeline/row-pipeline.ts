@@ -91,7 +91,8 @@ export interface RowPipelineDeps {
   // OPTIONAL (2026-10-09): applications.match_score, read once and only after a matcher drop, so the
   // card can tell the pre-gate (NULL) from a low score. Optional, so deps without it (every test
   // fake, the parity adapter) keep their exact outcomes. Raw value inside { value }; null = unread.
-  readMatchScore?(applicationId: string): Promise<{ readonly value: unknown } | null>;
+  // 2026-12-04: the same read also carries applications.drop_reason, so a hard-blocker drop is named.
+  readMatchScore?(applicationId: string): Promise<MatcherDropRead | null>;
 }
 
 // The matcher's advance floor, MIRRORED from supabase/functions/_shared/match/score-threshold.ts
@@ -100,19 +101,33 @@ export interface RowPipelineDeps {
 // 22:45 IST ("keep floor at 30 not 45"). Change it only together with score-threshold.ts.
 export const MATCHER_ADVANCE_FLOOR = 30;
 
+// One read of the dropped row, for classifyMatcherDrop. dropReason is REQUIRED (null when the row has none
+// or it is not a string), so no deps can forget it and silently lose the hard-blocker cause (CLAUDE.md §6).
+export interface MatcherDropRead {
+  // applications.match_score, raw; classifyMatcherDrop validates its shape.
+  readonly value: unknown;
+  // applications.drop_reason; only the exact code 'match_hard_blocker' changes the cause.
+  readonly dropReason: string | null;
+}
+
 // Why the matcher dropped a row. Closed, so the card must word each cause.
 export type MatcherDropCause =
   // match_score NULL: the pre-gate cleared it and dropped the row before any Gemini call.
   | { readonly kind: 'pre_gate' }
   // A real score below the floor, so the sentence may quote it.
   | { readonly kind: 'low_score'; readonly score: number }
+  // drop_reason 'match_hard_blocker' (10fead14): Gemini named a hard blocker, whatever the score.
+  | { readonly kind: 'hard_blocker' }
   // Unread or malformed: neither cause may be claimed.
   | { readonly kind: 'unknown' };
 
 /** Maps a match_score read to a cause. Only an actual NULL is the pre-gate (repo CLAUDE.md §6). */
-export function classifyMatcherDrop(read: { readonly value: unknown } | null): MatcherDropCause {
+export function classifyMatcherDrop(read: MatcherDropRead | null): MatcherDropCause {
   // No read at all: unknown, never a guess.
   if (read === null) return { kind: 'unknown' };
+  // Exact code, checked before the score: a hard-blocker drop keeps its (often high) score, which
+  // the score checks below would call unknown. Any other drop_reason falls through unchanged.
+  if (read.dropReason === 'match_hard_blocker') return { kind: 'hard_blocker' };
   // Strict null, so undefined (column missing) is not mistaken for the pre-gate's cleared score.
   if (read.value === null) return { kind: 'pre_gate' };
   // The positive shape: a finite number on the 0-100 scale, below the floor (else not a low-score drop).

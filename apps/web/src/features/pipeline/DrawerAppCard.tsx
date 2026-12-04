@@ -252,6 +252,8 @@ function describeMatcherDrop(cause: MatcherDropCause | undefined): string {
   }
   /* A real score below the floor; the floor is a code constant, not a user setting. */
   if (cause?.kind === 'low_score') return `Dropped by the matcher: it scored ${cause.score}, below the matcher's advance floor of ${MATCHER_ADVANCE_FLOOR}.`;
+  /* drop_reason match_hard_blocker: the score may be high, so it is not quoted; the kinds live in the reasoning. */
+  if (cause?.kind === 'hard_blocker') return 'Dropped: the matcher named a hard blocker in this job (see its reasoning).';
   /* Unknown: neither cause is claimed. */
   return 'Dropped by the matcher.';
 }

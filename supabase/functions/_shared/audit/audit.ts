@@ -18,7 +18,7 @@
 import type { AuditFinding, MasterProfile, ResolvedResume, TailoredProfile } from "../contracts/shared-types.ts";
 
 // Import anti-fabrication detector function
-import { detectAuditFindings } from "./detector.ts";
+import { detectAuditFindings, detectCredentialCompletion } from "./detector.ts";
 
 /**
  * Structured verdict returned by the Auditor agent.
@@ -55,8 +55,33 @@ export function auditApplication(
   jobDescription?: string | null,
 ): AuditOutcome {
   // Execute anti-fabrication detection logic across all profile nodes, plus the dropped-keyword check
-  const findings = detectAuditFindings(master, resume, tailorRefs, jobDescription);
+  return verdictOf(detectAuditFindings(master, resume, tailorRefs, jobDescription));
+}
 
+/**
+ * auditApplication plus the checks that depend on WHEN the audit runs (brief 5 B.2, 2026-12-04: an education entry
+ * still in progress at `asOf` must say so, and the summary must agree). The auditor calls this one.
+ *
+ * WHY A SECOND FUNCTION, NOT A 5TH PARAMETER. `asOf` is REQUIRED here: an optional one would let a caller that forgot
+ * it skip the check silently and read "clean" (CLAUDE.md section 6). auditApplication keeps its exact signature
+ * because callers outside the edge functions use it (the web Approve re-check passes it as a 3-parameter function);
+ * moving them here is their owners' change, with their fixtures' expectations.
+ *
+ * @param asOf The audit moment, injected by the caller (no clock is read below this line).
+ */
+export function auditApplicationAt(
+  master: MasterProfile,
+  resume: ResolvedResume,
+  tailorRefs: TailoredProfile | null,
+  jobDescription: string | null,
+  asOf: Date,
+): AuditOutcome {
+  // The time-free findings first, then the credential-completion findings at the given moment.
+  return verdictOf([...detectAuditFindings(master, resume, tailorRefs, jobDescription), ...detectCredentialCompletion(master, resume, asOf)]);
+}
+
+// One verdict rule for both entry points, so they can never disagree on what "clean" means.
+function verdictOf(findings: AuditFinding[]): AuditOutcome {
   // Profile is clean if zero findings were detected
   const isClean = findings.length === 0;
 

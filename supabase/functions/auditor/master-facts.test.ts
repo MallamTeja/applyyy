@@ -128,7 +128,7 @@ test("index.ts runs the master-facts gate after content rules, before the audit,
   // Present.
   assert.ok(call > 0, "auditorMasterFactsDrop call missing");
   // After the content-rules gate and before the audit.
-  assert.ok(call > source.indexOf("auditorContentRulesDrop(resume, pinned.master)") && call < source.indexOf("auditApplication(pinned.master"), "order");
+  assert.ok(call > source.indexOf("auditorContentRulesDrop(resume, pinned.master)") && call < source.indexOf("auditApplicationAt(pinned.master"), "order");
   // The block from the call to its stage name: the guard, the failed move and the skip must all be in it.
   const block = source.slice(call, source.indexOf('stage: "auditor_master_facts"') + 40);
   // Its move carries its own stage name (the slice ends past it, so a missing stage leaves a short block).

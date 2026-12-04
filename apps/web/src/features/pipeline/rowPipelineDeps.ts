@@ -12,7 +12,7 @@
    only thing the UI believes. */
 
 /* Type only: the contract this file implements, owned by rowPipeline.ts (another worker's file). */
-import type { InvokeResult, PipelineStep, RowPipelineDeps } from './rowPipeline.ts';
+import type { InvokeResult, MatcherDropRead, PipelineStep, RowPipelineDeps } from './rowPipeline.ts';
 /* Reused, not rewritten: it already reads the function's own `{error, detail}` out of the
    Response, so the user sees the agent's words rather than supabase-js's "non-2xx". */
 import { describeInvokeError } from '../../data/pipelineRunner.ts';
@@ -87,7 +87,7 @@ export function makeRowPipelineDeps(client: RowPipelineClient): RowPipelineDeps 
       }
     },
     /* The same one-row read, for match_score; the engine calls it once, only after a matcher drop. */
-    async readMatchScore(applicationId: string): Promise<{ readonly value: unknown } | null> {
+    async readMatchScore(applicationId: string): Promise<MatcherDropRead | null> {
       /* A thrown read is unread, the same as an error result. */
       try {
         /* Same query as readStatus: one select carries both columns. */
@@ -96,8 +96,11 @@ export function makeRowPipelineDeps(client: RowPipelineClient): RowPipelineDeps 
         if (error || typeof data !== 'object' || data === null) return null;
         /* The KEY must be present: a missing column is not a NULL column (repo CLAUDE.md §6). */
         if (!('match_score' in data)) return null;
-        /* Raw; the engine's classifyMatcherDrop validates the shape. */
-        return { value: (data as { match_score: unknown }).match_score };
+        /* drop_reason as a string, else null: null keeps the score-based cause, so a missing or odd
+           value can never claim the hard blocker (only the exact code does, in classifyMatcherDrop). */
+        const dropReason = (data as { drop_reason?: unknown }).drop_reason;
+        /* Raw score; the engine's classifyMatcherDrop validates the shape. */
+        return { value: (data as { match_score: unknown }).match_score, dropReason: typeof dropReason === 'string' ? dropReason : null };
       } catch {
         /* Same channel as an error result. */
         return null;
@@ -125,7 +128,7 @@ export const liveRowPipelineDeps: RowPipelineDeps | null =
 function liveRead(applicationId: string): PromiseLike<{ data: unknown; error: unknown }> {
   /* Unreachable when null (liveRowPipelineDeps is null then), but checked so this never throws. */
   if (supabase === null) return Promise.resolve({ data: null, error: new Error('Supabase is not configured') });
-  /* Status plus match_score (2026-10-09: tells the pre-gate's NULL from a low score), only this row;
-     RLS keeps it to the signed-in user's rows. */
-  return supabase.from('applications').select('status, match_score').eq('id', applicationId).maybeSingle();
+  /* Status plus match_score (2026-10-09: tells the pre-gate's NULL from a low score) and drop_reason
+     (2026-12-04: names a hard-blocker drop), only this row; RLS keeps it to the signed-in user's rows. */
+  return supabase.from('applications').select('status, match_score, drop_reason').eq('id', applicationId).maybeSingle();
 }

@@ -1041,6 +1041,229 @@ export function detectAuditFindings(
     }
   }
 
+  // Step 5 (brief 5 B.3b, 2026-12-04): every printed date must be the pinned master's, verbatim. Time-free, so it runs
+  // for every caller of this function, the web Approve re-check and the retailor script included.
+  findings.push(...detectDateDrift(master, resume));
+
   // Return accumulated audit findings array
+  return findings;
+}
+
+/* DATES ARE PRINTED VERBATIM (brief 5 B.3b, 2026-12-04). The tailor never computes, shortens or reformats a date:
+   "quietly shortening employment dates" so a role's output-per-year looks better is discoverable at a background check
+   and worse than the perception problem it hides. The contract already says `*_display` is printed verbatim; this makes
+   it a check, not a convention. STRICT equality, no trimming or case folding: "Jun 2025" for "June 2025" is a reformat.
+   Read against the PINNED master the caller passes (master dates changed across versions; never the latest master).
+   Live 2026-12-04: 0 of 1,681 printed dated entries differ, so a finding here is a real regression.
+   OVERLAP, on purpose: auditorMasterFactsDrop (auditor/master-facts.ts) already FAILS a changed date in the auditor and
+   in scripts/retailor-claude/apply.ts (:124), both before this runs. The only new coverage is the web Approve re-check:
+   after an attest re-pins a row to a newer master whose dates changed, the stored resume's stale dates flag here. */
+export function detectDateDrift(master: MasterProfile, resume: ResolvedResume): AuditFinding[] {
+  // One finding per drifted field.
+  const findings: AuditFinding[] = [];
+  // The shape the three dated sections share, printed and master side.
+  type Dated = { readonly start_display: string; readonly end_display: string };
+  // One section: its printed entries beside the pinned master's entries, plus the label a reviewer recognises.
+  const checkSection = <P extends Dated & { readonly ref: NodeId }>(
+    // The section name, as path and ref_path spell it.
+    sectionName: string,
+    // The printed entries.
+    printed: readonly P[],
+    // The pinned master's entries of the same section.
+    held: readonly (Dated & { readonly id: NodeId })[],
+    // The entry's human label, for the reason.
+    label: (entry: P) => string,
+  ): void => {
+    // Each printed entry, by position for `path`.
+    printed.forEach((entry, i) => {
+      // Its master node by id.
+      const source = held.find((node) => node.id === entry.ref);
+      // An unresolved entry already has its unresolved_ref finding; with no master date there is nothing to compare.
+      if (source === undefined) return;
+      // Both printed dates.
+      for (const field of ["start_display", "end_display"] as const) {
+        // Strict: stored JSON may hold anything, and only the master's exact string passes (undefined flags too).
+        if (entry[field] === source[field]) continue;
+        // Named field, printed value and the master's, so the fix is a copy.
+        findings.push({
+          // The kind added for this check.
+          kind: "date_not_verbatim",
+          // The exact field, positional like every other path.
+          path: `${sectionName}[${i}].${field}`,
+          // The same place by refs, the review page's key.
+          ref_path: `${sectionName}.${entry.ref}`,
+          // The printed value; String() so a malformed stored value still renders.
+          claim: String(entry[field]),
+          // What it says against what the master says.
+          reason: `${label(entry)} prints ${field} "${String(entry[field])}", but the master's is "${source[field]}". Dates are printed exactly as the master states them.`,
+          // Deterministic string comparison.
+          confidence: 1.0,
+        });
+      }
+    });
+  };
+  // Experience: the dates a background check compares with HR records.
+  checkSection("experience", resume.experience, master.experience, (e) => `${e.company} - ${e.role}`);
+  // Projects: a project's span is the same kind of claim.
+  checkSection("projects", resume.projects, master.projects, (p) => p.name);
+  // Education: the degree's dates, which B.2 below also reads.
+  checkSection("education", resume.education, master.education, (ed) => `${ed.institution} - ${ed.degree}`);
+  // Return every drifted field.
+  return findings;
+}
+
+// An in-progress marker inside the printed entry: any of the brief's consistent forms ("Sep 2027 (expected)",
+// "2025 - present", "In progress, expected ..."). Whole words, so "presentation" or "expectedly" never count.
+const IN_PROGRESS_MARKER = /\b(expected|present|in progress|ongoing|pursuing)\b/i;
+// Month stems by UTC month index, so a summary's "Sep" or "September" compares with end_date's month.
+const MONTH_STEMS = ["jan", "feb", "mar", "apr", "may", "jun", "jul", "aug", "sep", "oct", "nov", "dec"];
+// A completion date the summary states: "graduating Sep 2027", "graduating in September, 2027", "expected June 2027",
+// "Expected graduation Sep 2027", "class of 2027". The month is optional; a four-digit year is required, so "expected
+// to ship" is never read as a date. Months come from MONTH_STEMS, the one list the comparison below indexes.
+// ponytail: season words ("Fall 2027", "Summer 2027") are not parsed, so such a claim is never compared; map seasons to
+// months here if a live summary ever uses one.
+const SUMMARY_DATE_CLAIM = new RegExp(String.raw`\b(?:graduating|expected(?:\s+graduation)?|class of)\s+(?:in\s+)?(?:(${MONTH_STEMS.join("|")})[a-z]*\.?,?\s+)?(\d{4})\b`, "gi");
+// "graduate"/"graduated" as a finished status. Not "undergraduate"/"postgraduate" (no word boundary inside them) nor
+// "under graduate"/"post-graduate" (the lookbehind). Not when the next word makes it a job, a level or a course of study
+// ("graduate student", "Graduate Engineer Trainee", "graduate-level", "graduate programme"): the lookahead. Global,
+// because each hit is checked on its own for a completed credential named right before it (see the loop below).
+const GRADUATE_CLAIM = /(?<!\b(?:under|post)[\s-]?)\bgraduated?\b(?![\s-]+(?:students?|programs?|programmes?|engineers?|trainees?|roles?|positions?|schemes?|level)\b)/gi;
+// "holds a B.Tech" / "holds a bachelor's degree": the degree stated as already held.
+const HOLDS_DEGREE_CLAIM = /\bholds?\s+(?:a|an)\s+(?:B\.?\s?Tech|bachelor'?s?|degree)\b/i;
+// "completed my degree": the same claim in the first person.
+const COMPLETED_DEGREE_CLAIM = /\bcompleted\s+(?:my|his|her|a|the)\s+degree\b/i;
+// The ISO calendar-date shape end_date is stored in.
+const ISO_DATE = /^(\d{4})-(\d{2})-(\d{2})$/;
+
+// end_date as a UTC date, or null for anything that is not a real ISO calendar date (CLAUDE.md section 6: never ask a
+// lenient parser; Date.parse("2027") and Date.parse("-5") both "succeed"). The round trip rejects "2027-02-31".
+function parseIsoDate(value: unknown): Date | null {
+  // Only a string can be an ISO date.
+  if (typeof value !== "string") return null;
+  // The exact YYYY-MM-DD shape, nothing around it.
+  const match = ISO_DATE.exec(value);
+  // Any other shape is unparseable here.
+  if (match === null) return null;
+  // Built from its parts in UTC, so the local time zone never shifts the day.
+  const date = new Date(Date.UTC(Number(match[1]), Number(match[2]) - 1, Number(match[3])));
+  // Date.UTC rolls an impossible day into the next month; the round trip catches that.
+  return date.toISOString().slice(0, 10) === value ? date : null;
+}
+
+/* A CLOSED YEAR RANGE READS AS A COMPLETED CREDENTIAL (brief 5 B.2, 2026-12-04). Two checks:
+   (a) credential_in_progress_unmarked: a printed education entry whose PINNED master end_date is after `asOf` must say
+       so inside the entry ("expected", "present", ...). A bare "2027" reads as a finished degree, and a summary line
+       does not fix it: the entry is where a reader checks the credential. Live: master v2-v52 edu_mlrit prints "2027"
+       with end_date 2027-06-01, so those rows flag; v53+ prints "Sep 2027 (expected)" and passes.
+   (b) completion_date_disagrees: with an in-progress entry, the summary must not name another completion date nor call
+       the degree finished. Its own kind: a contradiction between two parts of one resume is worse than either alone.
+   INFERRED, NOT DECLARED: MasterEducation has no in-progress flag, so "in progress" is end_date > asOf. A declared flag
+   on the master would be stronger; until it exists, this inference is the check.
+   `asOf` is the audit moment, INJECTED: no clock is read here, so the same inputs always give the same findings and a
+   test can pin any date. An invalid Date throws (the auditor's per-row catch makes that a failure, never a pass). */
+export function detectCredentialCompletion(master: MasterProfile, resume: ResolvedResume, asOf: Date): AuditFinding[] {
+  // A NaN date compares false with everything, so every entry would read "finished" and pass: refuse it instead.
+  if (!(asOf instanceof Date) || Number.isNaN(asOf.getTime())) throw new Error("detectCredentialCompletion: asOf must be a valid Date");
+  // The findings of both checks.
+  const findings: AuditFinding[] = [];
+  // The in-progress entries, with their master end date and a label, for check (b).
+  const inProgress: { readonly label: string; readonly end: Date; readonly endIso: string }[] = [];
+  // Each printed education entry, by position for `path`.
+  resume.education.forEach((entry, i) => {
+    // Its PINNED master node by id.
+    const source = master.education.find((node) => node.id === entry.ref);
+    // Unresolved: it already has its unresolved_ref finding, and there is no master date to read.
+    if (source === undefined) return;
+    // The master's end date. Null or malformed SKIPS the entry: null may mean "current" or "unknown", and reading an
+    // absent value as "in progress" would make missing data an answer (CLAUDE.md section 6).
+    const end = parseIsoDate(source.end_date);
+    // Unknown end, or already ended by the audit moment: nothing to mark.
+    if (end === null || end.getTime() <= asOf.getTime()) return;
+    // The reviewer's name for the entry.
+    const label = `${entry.institution} - ${entry.degree}`;
+    // Kept for check (b); parseIsoDate returned non-null, so end_date is the ISO string.
+    inProgress.push({ label, end, endIso: source.end_date as string });
+    // Marked inside the entry: check (a) passes. String() because stored JSON may hold a non-string.
+    if (IN_PROGRESS_MARKER.test(String(entry.end_display))) return;
+    // Unmarked: the printed range reads as a finished degree.
+    findings.push({
+      // The kind added for check (a).
+      kind: "credential_in_progress_unmarked",
+      // The field to fix.
+      path: `education[${i}].end_display`,
+      // The same place by refs, the review page's key.
+      ref_path: `education.${entry.ref}`,
+      // The printed end, as a reader sees it.
+      claim: String(entry.end_display),
+      // Why it misleads and the fix: a marker inside the entry, never in the summary.
+      reason: `${label} prints "${String(entry.end_display)}" with no in-progress marker, but the master's end date ${source.end_date} is after the audit date. It reads as a finished degree; the entry itself must say "expected" or "present".`,
+      // Inferred from end_date vs asOf (no declared flag), so just below certain.
+      confidence: 0.95,
+    });
+  });
+  // The summary, when there is one to compare.
+  const summary = resume.summary;
+  // Check (b) needs an in-progress entry and some summary text.
+  if (inProgress.length === 0 || typeof summary !== "string" || summary.length === 0) return findings;
+  // Every contradicting phrase, quoted as written.
+  const contradictions: string[] = [];
+  // Each completion date the summary states.
+  for (const match of summary.matchAll(SUMMARY_DATE_CLAIM)) {
+    // The stated year.
+    const year = Number(match[2]);
+    // The stated month by index, or null when only a year is stated.
+    const month = match[1] ? MONTH_STEMS.indexOf(match[1].toLowerCase()) : null;
+    // Agrees when some in-progress entry ends in that year (and month, when one is stated).
+    const agrees = inProgress.some(({ end }) => end.getUTCFullYear() === year && (month === null || end.getUTCMonth() === month));
+    // A different date is the contradiction this check exists for.
+    if (!agrees) contradictions.push(match[0]);
+  }
+  // The degrees of master entries already FINISHED at asOf ("Diploma"): a graduate phrase naming one of them is a true
+  // statement about that credential, not about the in-progress one. Same date rule as check (a), so the two agree.
+  const completedDegrees = master.education
+    // Only entries with a real end date on or before the audit moment; unknown ends vouch for nothing.
+    .filter((node) => { const end = parseIsoDate(node.end_date); return end !== null && end.getTime() <= asOf.getTime(); })
+    // Compared lower-case, as the summary text below is.
+    .map((node) => node.degree.toLowerCase());
+  // Each "graduate"/"graduated" hit, judged on its own (matchAll copies the global regex, so no lastIndex state leaks).
+  for (const hit of summary.matchAll(GRADUATE_CLAIM)) {
+    // The text right before the hit, to see which credential the word is attached to.
+    const before = summary.slice(0, hit.index).trimEnd().toLowerCase();
+    // SMALLEST TIE RULE: skipped only when the word directly before it is a finished entry's degree, as a whole word
+    // ("Diploma graduate (2024), pursuing B.Tech"). Anything else ("recent graduate", "graduated from MLRIT") flags.
+    // ponytail: a finished credential named AFTER the word ("graduated from TKR with a Diploma") still flags; widen to
+    // the clause if live summaries phrase it that way.
+    if (completedDegrees.some((degree) => degree.length > 0 && before.endsWith(degree) && !/\w/.test(before.charAt(before.length - degree.length - 1)))) continue;
+    // Quoted as written.
+    contradictions.push(hit[0]);
+  }
+  // The other completed-status claims; non-global patterns, so exec keeps no state between calls.
+  for (const pattern of [HOLDS_DEGREE_CLAIM, COMPLETED_DEGREE_CLAIM]) {
+    // The first hit of this pattern, if any.
+    const hit = pattern.exec(summary);
+    // Quoted as written.
+    if (hit !== null) contradictions.push(hit[0]);
+  }
+  // One finding for the whole summary, naming every contradicting phrase.
+  if (contradictions.length > 0) {
+    // The in-progress entries and their master end dates, for the reason.
+    const entries = inProgress.map(({ label, endIso }) => `${label} (master end date ${endIso})`).join("; ");
+    // Flags the row for review.
+    findings.push({
+      // The kind added for check (b).
+      kind: "completion_date_disagrees",
+      // Summary path
+      path: "summary",
+      // The same place by refs, the review page's key
+      ref_path: "summary",
+      // The printed summary, as the reviewer reads it
+      claim: summary,
+      // The phrases and the entry they contradict.
+      reason: `Summary says ${contradictions.map((c) => `"${c}"`).join(", ")}, but ${entries} is still in progress. The summary and the education entry must give the same completion date.`,
+      // Word patterns over prose: confident, not certain.
+      confidence: 0.9,
+    });
+  }
+  // Both checks' findings.
   return findings;
 }

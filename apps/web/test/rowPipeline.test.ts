@@ -606,7 +606,7 @@ describe('runRowPipeline: no I/O beyond deps', () => {
  * optional deps.readMatchScore, so every existing fake (which lacks it) behaves exactly as before. */
 describe('runRowPipeline: matcher drop cause', () => {
   // Runs a matcher drop with a scripted score read; the read's argument is recorded.
-  async function dropWith(read: (id: string) => Promise<{ readonly value: unknown } | null>) {
+  async function dropWith(read: (id: string) => Promise<{ readonly value: unknown; readonly dropReason: string | null } | null>) {
     // The matcher drops the row, as both pre-gate and low score do.
     const f = makeFake('passed_filters', { ...HAPPY, matcher: { to: 'dropped_filter' } });
     // Every id the score read was asked for.
@@ -621,7 +621,7 @@ describe('runRowPipeline: matcher drop cause', () => {
 
   it('a NULL match_score on a matcher drop is the pre-gate', async () => {
     // The pre-gate clears the score before moving the row.
-    const { out, asked } = await dropWith(async () => ({ value: null }));
+    const { out, asked } = await dropWith(async () => ({ value: null, dropReason: null }));
     // The cause rides on the dropped outcome.
     assert.deepEqual(out, { kind: 'dropped', finalStatus: 'dropped_filter', atStep: 'matcher', matcherDrop: { kind: 'pre_gate' } });
     // Read exactly once, for this row.
@@ -630,7 +630,7 @@ describe('runRowPipeline: matcher drop cause', () => {
 
   it('a score below the floor on a matcher drop is a low score, carrying the score', async () => {
     // A real low score: 29, one below the floor of 30 (Teja, 2026-11-07; 31 was below the old 45).
-    const { out } = await dropWith(async () => ({ value: 29 }));
+    const { out } = await dropWith(async () => ({ value: 29, dropReason: null }));
     // The value in hand, so the sentence may quote it.
     assert.deepEqual(out, { kind: 'dropped', finalStatus: 'dropped_filter', atStep: 'matcher', matcherDrop: { kind: 'low_score', score: 29 } });
   });
@@ -662,7 +662,7 @@ describe('runRowPipeline: matcher drop cause', () => {
   ] as const) {
     it(`malformed score is not pre-gate: ${label} is unknown`, async () => {
       // The malformed value, as a read that "succeeded".
-      const { out } = await dropWith(async () => ({ value }));
+      const { out } = await dropWith(async () => ({ value, dropReason: null }));
       // Unknown, never pre_gate and never low_score.
       assert.deepEqual(out, { kind: 'dropped', finalStatus: 'dropped_filter', atStep: 'matcher', matcherDrop: { kind: 'unknown' } });
     });
@@ -683,10 +683,33 @@ describe('runRowPipeline: matcher drop cause', () => {
     // The matcher drops the row and lists a failure in the same 200.
     const f = makeFake('passed_filters', { ...HAPPY, matcher: { to: 'dropped_filter', body: { failures: ['x'] } } });
     // A pre-gate drop.
-    const deps = { ...f.deps, readMatchScore: async () => ({ value: null }) };
+    const deps = { ...f.deps, readMatchScore: async () => ({ value: null, dropReason: null }) };
     // Run.
     const out = await rp.runRowPipeline(deps, ID, rp.PASSED_FILTERS_STEPS, f.onEvent);
     // Same cause on the in-loop path.
     assert.deepEqual(out, { kind: 'dropped', finalStatus: 'dropped_filter', atStep: 'matcher', matcherDrop: { kind: 'pre_gate' } });
+  });
+
+  /* 2026-12-04 (10fead14): the matcher drops a row whose Gemini verdict names a hard blocker, as
+   * drop_reason 'match_hard_blocker', usually at a high score that the score checks call unknown. */
+  it('classifyMatcherDrop: match_hard_blocker at score 88 is hard_blocker, not unknown', async () => {
+    // A strong score the hard blocker overrode.
+    const { out } = await dropWith(async () => ({ value: 88, dropReason: 'match_hard_blocker' }));
+    // The cause is named, not unknown.
+    assert.deepEqual(out, { kind: 'dropped', finalStatus: 'dropped_filter', atStep: 'matcher', matcherDrop: { kind: 'hard_blocker' } });
+  });
+
+  it('an unrecognised drop_reason keeps the score-based cause', async () => {
+    // Near-misses of the code and the other matcher code: none may claim the hard blocker.
+    for (const dropReason of ['match_below_threshold', 'MATCH_HARD_BLOCKER', 'match_hard_blocker ', 'hard_blocker']) {
+      // A low score with that reason stays a low score.
+      const low = await dropWith(async () => ({ value: 29, dropReason }));
+      // Today's cause, unchanged.
+      assert.deepEqual(low.out, { kind: 'dropped', finalStatus: 'dropped_filter', atStep: 'matcher', matcherDrop: { kind: 'low_score', score: 29 } }, dropReason);
+      // A high score with that reason stays unknown.
+      const high = await dropWith(async () => ({ value: 88, dropReason }));
+      // Fail-closed, as before.
+      assert.deepEqual(high.out, { kind: 'dropped', finalStatus: 'dropped_filter', atStep: 'matcher', matcherDrop: { kind: 'unknown' } }, dropReason);
+    }
   });
 });

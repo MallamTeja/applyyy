@@ -587,6 +587,30 @@ export const AUDIT_FINDING_KINDS = [
    * choice: live row 67b979b3 lost its only keyword match this way. `reason` names the word.
    */
   'jd_keyword_dropped',
+  /**
+   * A printed date (`start_display` / `end_display` of an experience, project or education
+   * entry) that is not the PINNED master's value, character for character (brief 5 B.3b,
+   * 2026-12-04). The tailor never computes, shortens or reformats a date: quietly trimming
+   * a tenure so a role looks busier is discoverable at a background check and worse than
+   * the problem it hides. `reason` names the field, the printed value and the master's.
+   */
+  'date_not_verbatim',
+  /**
+   * An education entry still in progress at audit time (the master's ISO `end_date` is
+   * later than the audit moment) whose printed `end_display` carries no in-progress marker
+   * ("expected", "present", ...). A bare "2027" reads as a finished degree (brief 5 B.2,
+   * check 1). INFERRED from `end_date` vs the audit time: the contract has no explicit
+   * in-progress flag on MasterEducation, so a declared fact would be stronger.
+   */
+  'credential_in_progress_unmarked',
+  /**
+   * The summary contradicts an in-progress education entry: it names a completion date
+   * other than the master's `end_date`, or claims the degree is already held ("graduate",
+   * "holds a B.Tech"). Its own kind, not a variant of the one above, because a
+   * contradiction between two parts of one resume is worse than either alone (brief 5 B.2,
+   * check 2).
+   */
+  'completion_date_disagrees',
   /** Anything the Auditor could not classify. `reason` carries the detail. */
   'other',
 ] as const;

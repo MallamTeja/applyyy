@@ -397,6 +397,13 @@ describe('matcher drop sentences: pre-gate vs low score vs unknown', () => {
     assert.equal(text, 'Dropped by the matcher.');
   });
 
+  it('hard-blocker drop names the blocker and quotes no score', () => {
+    // drop_reason match_hard_blocker, read back from the row.
+    const text = card.describeOutcome({ ...base, matcherDrop: { kind: 'hard_blocker' } }, null);
+    // The generic sentence: the blocker kinds live in the match reasoning.
+    assert.equal(text, 'Dropped: the matcher named a hard blocker in this job (see its reasoning).');
+  });
+
   it('a matcher drop with no cause read is the neutral sentence too', () => {
     // An outcome from deps without readMatchScore.
     const text = card.describeOutcome(base, null);
@@ -415,14 +422,25 @@ describe('real deps factory: readMatchScore', () => {
     // The pre-gate's row.
     const deps = depsOver(() => Promise.resolve({ data: { status: 'dropped_filter', match_score: null }, error: null }));
     // A found value of null.
-    assert.deepEqual(await deps.readMatchScore?.(ID), { value: null });
+    assert.deepEqual(await deps.readMatchScore?.(ID), { value: null, dropReason: null });
   });
 
   it('a numeric match_score is passed through raw for the engine to validate', async () => {
     // A low-score row.
     const deps = depsOver(() => Promise.resolve({ data: { status: 'dropped_filter', match_score: 31 }, error: null }));
     // The raw value.
-    assert.deepEqual(await deps.readMatchScore?.(ID), { value: 31 });
+    assert.deepEqual(await deps.readMatchScore?.(ID), { value: 31, dropReason: null });
+  });
+
+  it('drop_reason is passed through as a string, and anything else reads as null', async () => {
+    // A hard-blocker row: the code rides beside the score.
+    const hit = depsOver(() => Promise.resolve({ data: { status: 'dropped_filter', match_score: 88, drop_reason: 'match_hard_blocker' }, error: null }));
+    // Both columns, raw.
+    assert.deepEqual(await hit.readMatchScore?.(ID), { value: 88, dropReason: 'match_hard_blocker' });
+    // A non-string drop_reason is not a reason: null keeps the score-based cause.
+    const odd = depsOver(() => Promise.resolve({ data: { status: 'dropped_filter', match_score: 88, drop_reason: 7 }, error: null }));
+    // Null, never the number.
+    assert.deepEqual(await odd.readMatchScore?.(ID), { value: 88, dropReason: null });
   });
 
   it('a row without the column, an error, no row, or a throw is unreadable (null)', async () => {
@@ -436,11 +454,11 @@ describe('real deps factory: readMatchScore', () => {
     assert.equal(await depsOver(() => { throw new Error('boom'); }).readMatchScore?.(ID), null);
   });
 
-  it('the live read selects match_score beside status', () => {
+  it('the live read selects match_score and drop_reason beside status', () => {
     // The deps source, as written.
     const src = readFileSync(fileURLToPath(new URL('../src/features/pipeline/rowPipelineDeps.ts', import.meta.url)), 'utf8');
-    // The one select, both columns.
-    assert.match(src, /\.select\('status, match_score'\)/);
+    // The one select, all three columns.
+    assert.match(src, /\.select\('status, match_score, drop_reason'\)/);
   });
 });
 

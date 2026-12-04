@@ -24,7 +24,7 @@
 import { createAuthorizedAppUserClient } from "../_shared/db/client.ts";
 
 // Import anti-fabrication auditor orchestrator function
-import { auditApplication } from "../_shared/audit/audit.ts";
+import { auditApplicationAt } from "../_shared/audit/audit.ts";
 
 // Resolves each row's master by its pin; the closed union is what makes "use the latest" unwritable.
 import { collectPins, resolvePinnedMaster } from "../_shared/audit/pinned-master.ts";
@@ -594,8 +594,9 @@ Deno.serve(withErrorBoundary("applyy-auditor", async (req: Request): Promise<Res
       const jobDescription = (row.jobs as unknown as AuditorJobEmbed | null)?.description_raw ?? null;
 
       // Execute anti-fabrication audit against the PINNED master profile, with the posting for the
-      // dropped-keyword check
-      const outcome = auditApplication(pinned.master, resume, tailorRefs, jobDescription);
+      // dropped-keyword check, AT this row's audit moment: an education entry still in progress NOW must say so
+      // (brief 5 B.2, 2026-12-04). The clock is read here, once per row, never inside the detector.
+      const outcome = auditApplicationAt(pinned.master, resume, tailorRefs, jobDescription, new Date());
 
       // Step 1: Write audit findings array into applications table row
       const findingsWrite = await db

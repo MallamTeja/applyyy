@@ -486,7 +486,9 @@ export interface JdKeywordDroppedFinding extends AuditFindingBase {
   keywords?: readonly string[];
 }
 
-/** Every other kind of finding: one path, one claim, one reason. */
+/** Every other kind of finding: one path, one claim, one reason. Since 2026-12-04 this includes
+ *  `date_not_verbatim`, `credential_in_progress_unmarked` and `completion_date_disagrees`
+ *  (brief 5): each names its place and its fix in `reason`, so none needs extra fields. */
 export interface GenericAuditFinding extends AuditFindingBase {
   kind: Exclude<AuditFindingKind, 'misattributed_bullet' | 'jd_keyword_dropped'>;
 }
