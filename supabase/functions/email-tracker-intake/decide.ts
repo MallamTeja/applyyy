@@ -928,5 +928,27 @@ export function addressedTo(to: string | null, ownerEmail: string | null | undef
   // Typed explicitly: `?? []` alone infers never[], which `includes(owner)` rejects.
   const addresses: readonly string[] = scanned.match(/[^\s<>,;"]+@[^\s<>,;"]+/g) ?? [];
   // Exact address equality, never a substring ("xteja@gmail.com" is not "teja@gmail.com").
-  return addresses.includes(owner);
+  // Compared in canonical form (P8, 2026-12-04) on BOTH sides, so Gmail's aliases of the owner's box count as the owner.
+  return addresses.map(canonicalAddress).includes(canonicalAddress(owner));
+}
+
+/**
+ * One lower-cased addr-spec in the form its mailbox is delivered to (P8, 2026-12-04). Gmail
+ * delivers `te.ja+x@googlemail.com` to `teja@gmail.com`: dots in the local part are ignored,
+ * a `+tag` is dropped, and googlemail.com is gmail.com. Without this, mail the owner sent
+ * from an alias would not read as owner-sent, and a receipt sent to an alias would not read
+ * as addressed to Teja. ONLY gmail.com and googlemail.com are folded: on any other domain a
+ * dot or `+` may name a different mailbox, so `te.ja+x@acme.com` stays itself.
+ */
+function canonicalAddress(address: string): string {
+  // The LAST '@' splits local part from domain: a quoted local part may itself hold an '@'.
+  const at = address.lastIndexOf("@");
+  // The domain after it, as addressedTo already lower-cased it.
+  const domain = address.slice(at + 1);
+  // Not Gmail (or no '@' at all): exact text is the only safe identity.
+  if (at <= 0 || (domain !== "gmail.com" && domain !== "googlemail.com")) return address;
+  // The local part up to any '+tag', with every dot removed; a regex, so no lib-version dependence on replaceAll.
+  const local = address.slice(0, at).split("+")[0]!.replace(/\./g, "");
+  // A local part that is ALL tag or dots ("+x@gmail.com") has no mailbox to fold to: kept as typed, never "@gmail.com".
+  return local === "" ? address : `${local}@gmail.com`;
 }

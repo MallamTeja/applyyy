@@ -87,13 +87,14 @@ test("W33 + 2026-11-05: the ingest run searches with both queries, lifecycle fir
   assert.deepEqual(state.searches, [...script.applyySearchQueries_()]);
 });
 
-test("2026-11-05: the board search names every job board and the alert phrases", () => {
+test("2026-11-05 + P8: the board search names every job board and the alert phrases, and skips sent mail", () => {
   // The third query (second until S38/P5 2026-12-04 put the updates search ahead of it).
   const { script } = loadScript({ ...CONFIGURED });
   // Boards and alerts.
   const query = script.applyySearchQueries_()[2];
-  // Same window, label and tab exclusions as the lifecycle search.
-  assert.match(query, /^newer_than:2d -label:applyy-ingested -category:social -category:forums {/);
+  // Same window, label and tab exclusions as the lifecycle search, plus `-in:sent` (P8 2026-12-04): a
+  // thread made only of Teja's own sent mail is never a board alert.
+  assert.match(query, /^newer_than:2d -label:applyy-ingested -category:social -category:forums -in:sent {/);
   // Every board the intake reads as a board is searched by sender.
   for (const domain of JOB_BOARD_SENDER_DOMAINS) assert.ok(query.includes(`from:${domain}`), `query misses from:${domain}`);
   // Alert wording from any sender.
@@ -198,8 +199,8 @@ test("S38/P5 2026-12-04: searches run lifecycle, then updates, then boards, unde
   // Which search ran, in order, and the room each was given.
   const order: string[] = [];
   const maxes: number[] = [];
-  // Each search is told apart by a term only it carries.
-  const kind = (q: string) => (q.includes("from:greenhouse.io") ? "lifecycle" : q.includes("-in:sent") ? "updates" : q.includes("from:linkedin.com") ? "boards" : "unknown");
+  // Each search is told apart by a term only it carries (not `-in:sent`: since P8 2026-12-04 boards has it too).
+  const kind = (q: string) => (q.includes("from:greenhouse.io") ? "lifecycle" : q.includes('"application update"') ? "updates" : q.includes("from:linkedin.com") ? "boards" : "unknown");
   // Lifecycle finds a/b, updates finds b/c/d, boards finds e/f/g.
   const hits: Record<string, string[]> = { lifecycle: ["a", "b"], updates: ["b", "c", "d"], boards: ["e", "f", "g"] };
   // Records the call and answers at most `max` threads, as Gmail does.

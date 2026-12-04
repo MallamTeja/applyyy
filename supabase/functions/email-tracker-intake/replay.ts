@@ -26,6 +26,8 @@ import {
   MATCH_POOL_STATUSES,
   // Which stored, unmatched emails now match a tracked row (2026-11-04).
   rematchUnmatched,
+  // The owner-address test classifyMessage runs on From, reused so the replay's owner check can't drift from it (P8).
+  addressedTo,
   // The matcher's application shape, for the re-match candidates.
   type ActiveApplication,
   // A fresh verdict's shape, for the evidence it carries.
@@ -269,8 +271,8 @@ export async function replayStoredMoves(
       const { data: chunkEmails, error: emailsError } = await db
         // RLS scopes it to Teja's rows.
         .from("email_events")
-        // Exactly the fields replayQueue shape-checks; no untrusted subject or body text.
-        .select("id, provider_message_id, matched_application_id, classification, classification_confidence, received_at")
+        // Exactly the fields replayQueue shape-checks, plus the sender for the owner-sent skip (P8); no subject or body text.
+        .select("id, provider_message_id, matched_application_id, classification, classification_confidence, received_at, from_address")
         // Only rows matched to an application the tracker still follows, one chunk at a time.
         .in("matched_application_id", ids.slice(start, start + ID_CHUNK_SIZE))
         // Only verdicts that can move a status (receipts, other, unclassified never replay).
@@ -336,12 +338,26 @@ export async function replayStoredMoves(
 
     // The owed emails, oldest first.
     const queue = replayQueue({ emails, trackerNotes: notes, stageMoves });
+    // P8 (2026-12-04): mail FROM the owner's box never moves a status, on this path too. The stored
+    // verdict can't be trusted for that: a row stored before the owner rule (2026-11-12), or by a run
+    // that classified without the owner known, still carries its employer verdict. So the sender is
+    // re-tested here with the SAME parsed-addr-spec check classifyMessage runs (bracketed address only,
+    // Gmail aliases folded), never a substring scan. Owner-sent rows stay in `emails` above, so a
+    // settled one still marks older mail stale; they are only refused a move. ownerEmail is null only
+    // in tests: the intake cannot sign in without APPLYY_APP_USER_EMAIL (_shared/db/client.ts refuses),
+    // and then addressedTo is false, so the skip can't decide and replay behaves as before P8.
+    const ownerSentEventIds = new Set(
+      // Only rows whose stored From is a string can be tested; a missing sender proves nothing either way.
+      emails.filter((row) => typeof row.from_address === "string" && addressedTo(row.from_address, ownerEmail)).map((row) => row.id),
+    );
     // One move attempt per owed email.
     for (const email of queue) {
       // Where the row is now, as far as this sweep knows.
       const current = statusById.get(email.applicationId);
       // Not tracked any more: leave it.
       if (current === undefined) continue;
+      // The owner's own mail (P8): never a move, whatever verdict it was stored with.
+      if (ownerSentEventIds.has(email.eventId)) continue;
       // The first-try rule, unchanged: a target exists, the graph lets the tracker walk the
       // edge, AND the confidence gate passes. A low-confidence verdict, a duplicate invite,
       // or a row still in needs_verification all return null here and simply wait.

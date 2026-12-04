@@ -1055,6 +1055,31 @@ test("owner-sent: the owner's address in a DISPLAY NAME does not make mail owner
   assert.equal(classifyMessage({ ...UNQUOTED_REJECTION, from: '"tejamallam00@gmail.com" <hr@acme.com>' }, OWNER).classification, "rejection");
 });
 
+test("P8: the owner's Gmail aliases (googlemail, dotted, +tag) are owner-sent", () => {
+  // Each form Gmail delivers to the owner's own box, named in the failure.
+  for (const from of ["Teja <tejamallam00@googlemail.com>", "Teja <teja.mallam00@gmail.com>", "Teja <tejamallam00+jobs@gmail.com>", "T.E.J.A.mallam00+x@GoogleMail.com"]) {
+    // Owner-sent, so the unquoted rejection text can never classify.
+    assert.deepEqual(classifyMessage({ ...UNQUOTED_REJECTION, from }, OWNER).matchedSignals, ["owner_sent"], from);
+  }
+  // The fold also applies to the configured owner, so an aliased APP_USER_EMAIL still matches the plain box.
+  assert.equal(receipt.addressedTo("tejamallam00@gmail.com", "teja.mallam00+x@googlemail.com"), true);
+});
+
+test("P8 control: dots and +tags are NOT folded off Gmail, and a Gmail alias of someone else stays someone else", () => {
+  // On another domain a dot or +tag may be a different mailbox: never the owner.
+  assert.equal(receipt.addressedTo("te.ja+x@acme.com", "teja@acme.com"), false);
+  // The dotted form on its own also stays distinct off Gmail.
+  assert.equal(receipt.addressedTo("te.ja@acme.com", "teja@acme.com"), false);
+  // The exact non-Gmail address still matches (folding didn't break the plain case).
+  assert.equal(receipt.addressedTo("Teja <TEJA@acme.com>", "teja@acme.com"), true);
+  // A different Gmail box with a superstring local part is not the owner.
+  assert.equal(receipt.addressedTo("x.tejamallam00@gmail.com", OWNER), false);
+  // A tag-only local part has no mailbox: never folded onto the owner.
+  assert.equal(receipt.addressedTo("+tejamallam00@gmail.com", OWNER), false);
+  // A Gmail alias of the owner hidden in a display name is still a spoof: only <...> counts.
+  assert.equal(classifyMessage({ ...UNQUOTED_REJECTION, from: '"teja.mallam00+x@googlemail.com" <hr@acme.com>' }, OWNER).classification, "rejection");
+});
+
 test("owner-sent: an owner-sent row is stored blanked, like every unclassified unmatched row", () => {
   // The owner's own mail includes forwarded security alerts and codes: their text must not be kept.
   const decision = classifyMessage(OWNER_REPLY, OWNER);

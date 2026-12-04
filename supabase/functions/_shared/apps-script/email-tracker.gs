@@ -163,8 +163,9 @@ var APPLYY_UPDATE_PHRASES = [
 ];
 
 /**
- * The parts every search shares: the window, minus already-sent mail, minus the Social and Forums
- * tabs (never job mail). Each search then ANDs one `{a b c}` OR-group onto these.
+ * The parts every search shares: the window, minus threads already sent to the intake (the
+ * applyy label; NOT Gmail's `in:sent`, which only the updates and boards searches add), minus the
+ * Social and Forums tabs (never job mail). Each search then ANDs one `{a b c}` OR-group onto these.
  * `extra` (optional, S38/P5 2026-12-04) adds terms for one search only, so the existing queries
  * stay byte-identical to what already runs live.
  */
@@ -197,13 +198,16 @@ function applyySearchQueries_() {
   var from = function (domain) { return 'from:' + domain; };
   // Lifecycle mail first (the W33 query, unchanged), then employer-domain updates (S38/P5,
   // 2026-12-04: more valuable than alerts under the shared 200-thread cap), then boards and alerts.
-  return [applyySearchQuery_(), applyyUpdatesQuery_(), applyyQueryOf_(APPLYY_JOB_BOARD_SENDERS.map(from).concat(APPLYY_ALERT_PHRASES))];
+  // Boards get `-in:sent` (P8, 2026-12-04): a thread made only of Teja's own mail is never a board
+  // alert. The lifecycle query does NOT: it sits at the 563-char proven ceiling, and the owner-sent
+  // guard in the intake (decide.ts classify + replay.ts) is the real control, not the search.
+  return [applyySearchQuery_(), applyyUpdatesQuery_(), applyyQueryOf_(APPLYY_JOB_BOARD_SENDERS.map(from).concat(APPLYY_ALERT_PHRASES), ['-in:sent'])];
 }
 
 /**
  * The lifecycle query (W33, 2026-11-02). Until then it was the window plus the
  * label, i.e. THE WHOLE INBOX: live on 2026-11-01, 97/97 stored emails were unclassified and
- * none matched, Google security mail included. Now: the window, minus already-sent mail, minus
+ * none matched, Google security mail included. Now: the window, minus threads already sent to the intake, minus
  * the Social and Forums tabs (never job mail), AND an ATS sender OR a job phrase.
  * WHY NOT `category:primary`: Gmail files ATS mail under Updates (and sometimes Promotions),
  * so a Primary-only search would silently drop real rejections. Recall beats precision here,

@@ -180,6 +180,35 @@ test("W6: a refused move is a run error, not a log line", async () => {
   assert.match(result.errors[0]!, /a1.*rejected.*agent-key/);
 });
 
+// The owner's address as APP_USER_EMAIL holds it (P8).
+const OWNER = "tejamallam00@gmail.com";
+
+test("P8: a stored owner-sent row with an outcome verdict is never replayed into a move", async () => {
+  // Stored as a confident rejection before the owner rule existed, but sent FROM a Gmail alias of the owner's box.
+  const ownerRow = { ...STORED_REJECTION, from_address: "Teja Mallam <teja.mallam00+jobs@googlemail.com>" };
+  // A double that answers like supabase-js: { data, error }, never a throw.
+  const { db, calls } = fakeDb({ apps: { data: [APPLIED], error: null }, emails: { data: [ownerRow], error: null } });
+  // Switch on, owner known, as the intake runs.
+  const result = await replayStoredMoves(db, true, NO_LIVE, OWNER);
+  // Nothing moved, and a skip is not an error.
+  assert.deepEqual(result, { moved: 0, errors: [] });
+  // No RPC at all: the row never reached advance_application_status.
+  assert.equal(calls.rpc.length, 0);
+});
+
+test("P8 control: the same stored row from the employer's address IS moved", async () => {
+  // Identical verdict and ids; only the sender differs, and the owner's address sits in the display name (a spoof).
+  const employerRow = { ...STORED_REJECTION, from_address: '"tejamallam00@gmail.com" <no-reply@greenhouse.io>' };
+  // Same double.
+  const { db, calls } = fakeDb({ apps: { data: [APPLIED], error: null }, emails: { data: [employerRow], error: null } });
+  // Same call, owner known.
+  const result = await replayStoredMoves(db, true, NO_LIVE, OWNER);
+  // Moved once: the skip above was the sender, not the fixture.
+  assert.deepEqual(result, { moved: 1, errors: [] });
+  // To the mapped status.
+  assert.equal(calls.rpc[0]!.p_to_status, "rejected");
+});
+
 test("W6: the kill switch off moves nothing; unreadable moves nothing and is an error", async () => {
   // Off: a deliberate pause, so no error and no reads at all.
   const off = fakeDb({ apps: { data: [APPLIED], error: null }, emails: { data: [STORED_REJECTION], error: null } });
