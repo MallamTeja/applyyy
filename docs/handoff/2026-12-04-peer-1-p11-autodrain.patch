@@ -1,0 +1,143 @@
+diff --git a/.github/workflows/prescreen-drain.yml b/.github/workflows/prescreen-drain.yml
+index 0d10081..92a8b82 100644
+--- a/.github/workflows/prescreen-drain.yml
++++ b/.github/workflows/prescreen-drain.yml
+@@ -1,4 +1,4 @@
+-# Drains the pre-screen backlog on demand: pages the whole `discovered` queue through the
++# Drains the pre-screen backlog after every scout, daily, and on demand: pages the whole `discovered` queue through the
+ # normalizer (?limit=200), then the whole `deduped` queue through the screener (?limit=100).
+ # Exists because nothing else ever calls these two functions at scale: the scouts screen at
+ # insert time (planScreenedApplications in supabase/functions/_shared/screen/screen-batch.ts,
+@@ -15,18 +15,40 @@
+ #   - the screen-context-unavailable fallbacks: supabase/functions/scout-ats/index.ts:1031-1034,
+ #     worker/src/cli/scout.ts:507-509, worker/src/scout/remote-run.ts:547-562
+ #     (these fallbacks never fired in 335 runs).
+-# This workflow (normalizer -> screener) is the ONLY drain for those rows. It is dispatch-only,
+-# so run it whenever this is non-zero:
+-#   select count(*) from applications where status in ('discovered','deduped')
+-# It stops at passed_filters, which matches the 2026-11-18 rule: scouted rows stop at
+-# Ready to tailor. Last run 2026-10-24 drained 2536 rows.
+-# Proposed follow-up (needs Teja's approval, NOT done): auto-trigger after each scout + daily,
+-# guarded so a zero count exits without signing in.
++# This workflow (normalizer -> screener) is the ONLY drain for those rows. Since 2026-12-04
++# (Teja approved option A, 14:10 IST) it runs ITSELF: after each scout run and once a day.
++# That satisfies Teja's 2026-10-24 rule ("automate, don't hand-dispatch"). A scheduled or
++# scout-triggered run first counts the app user's rows at discovered + deduped and exits
++# green ("nothing to drain") when the count is 0, so an idle run costs one sign-in + one count.
++# It stops at passed_filters (normalizer -> screener only; never matcher or tailor), which
++# satisfies Teja's 2026-11-18 rule: scouted rows stop at Ready to tailor. Last hand run
++# 2026-10-24 drained 2536 rows.
+ name: applyy pre-screen drain
+ 
+-# Manual trigger ONLY, same ruling as pregate-sweep (Teja 2026-10-09): a run that drops
+-# rows must happen while someone watches the log, never on a cron.
++# Automatic since 2026-12-04. This supersedes, for THIS workflow only, the 2026-10-09
++# "manual only, someone watches the log" ruling that pregate-sweep.yml still follows:
++# the screener's drops are the same verdicts the scouts already apply at insert time
++# without anyone watching, so a drain applying them later adds no new kind of risk.
+ on:
++  # After a scout finishes: the moment fallback rows (screen context unavailable) can appear.
++  workflow_run:
++    # Each must equal that file's `name:` line exactly; GitHub matches workflow_run by NAME.
++    # scout.yml and scout-remote.yml both own a screen-context-unavailable fallback that inserts
++    # at `discovered`. scout-ats-daily.yml is NOT listed: it runs scout-ats in liveness-only
++    # mode, which inserts no applications (its header: "no jobs/applications upserts").
++    workflows: ['applyy scout (ats discovery)', 'applyy scout (remote feeds)']
++    # `completed` = any conclusion, on purpose: a red scout run may still have inserted fallback
++    # rows before it failed, and the zero-count guard makes a run with nothing to do cheap.
++    types: [completed]
++    # Scout runs on main only: a branch test run must not start a drain over live rows.
++    branches: [main]
++  # Daily catch-all for producers with no workflow (scout-web's browser button inserts at
++  # `discovered`). 03:47 UTC = 09:17 IST, an odd minute: GitHub cron is best-effort, delays
++  # top-of-hour slots the most, and can start hours late; the drain is idempotent, so late is fine.
++  schedule:
++    # One slot a day; the scout-triggered runs cover the busy hours.
++    - cron: '47 3 * * *'
++  # By hand, as before; the only trigger that carries the rehearsal input.
+   workflow_dispatch:
+     # The one input: rehearse without touching anything.
+     inputs:
+@@ -49,7 +71,9 @@ permissions:
+ # One drain at a time: two concurrent drains would page the same queues and race each
+ # other's status advances, doubling the work for no gain.
+ concurrency:
+-  # A fixed key, because a drain has no per-row scope to key on.
++  # A fixed key, because a drain has no per-row scope to key on. Shared by every trigger
++  # (both scouts' workflow_run, the schedule, dispatch), so two scouts ending together never
++  # double-run; GitHub keeps one pending run per group, which is fine for an idempotent drain.
+   group: prescreen-drain
+   # Never cancel mid-drain: a queued second run waits instead.
+   cancel-in-progress: false
+@@ -113,8 +137,19 @@ jobs:
+             return value;
+           }
+ 
+-          // The rehearsal: the checkbox arrives as the string 'true' or 'false'.
+-          const dryCountOnly = process.env.DRY_COUNT_ONLY === 'true';
++          // The rehearsal flag as raw text: 'true' or 'false' from the dispatch checkbox, and ''
++          // on workflow_run / schedule, which carry no inputs at all.
++          const dryRaw = process.env.DRY_COUNT_ONLY ?? '';
++          // Exact shape only (CLAUDE.md §6): a value outside these three is a wiring bug, not a choice.
++          if (!['', 'true', 'false'].includes(dryRaw)) abort(`DRY_COUNT_ONLY is "${dryRaw}", expected true, false or empty`);
++          // Only the exact string 'true' rehearses: 'false' and the absent input are a real run.
++          const dryCountOnly = dryRaw === 'true';
++          // Which trigger started this run; GitHub sets GITHUB_EVENT_NAME on every runner.
++          const eventName = process.env.GITHUB_EVENT_NAME ?? '';
++          // Unknown or empty means we cannot tell a hand run from an automatic one: stop red.
++          if (!['workflow_dispatch', 'workflow_run', 'schedule'].includes(eventName)) abort(`unexpected event "${eventName}"`);
++          // Automatic runs (scout-triggered or daily) count first and stop green on an empty queue.
++          const autoRun = eventName !== 'workflow_dispatch';
+           // Origin only, trailing slash removed, so the URLs below never get a double slash.
+           // Not required() in dry mode: the plan must print even before secrets exist.
+           const base = (process.env.SUPABASE_URL ?? '').replace(/\/+$/, '');
+@@ -179,6 +214,38 @@ jobs:
+           // Mask the JWT before anything could print it.
+           console.log(`::add-mask::${token}`);
+ 
++          // The zero-count guard, automatic runs only (a hand run is a deliberate request, and both
++          // stages already end cleanly on an empty queue). Same HEAD count=exact gate as
++          // postscreen-drain.yml: one request, under the app user's RLS, before any agent runs.
++          if (autoRun) {
++            // HEAD returns the total in Content-Range without sending any row.
++            const countRes = await fetch(`${base}/rest/v1/applications?select=id&status=in.(discovered,deduped)`, {
++              // No body wanted, only the header.
++              method: 'HEAD',
++              // count=exact fills Content-Range's total; the token scopes it to the app user's rows.
++              headers: { authorization: `Bearer ${token}`, apikey: anonKey, prefer: 'count=exact' },
++              // A hung count rejects instead of holding the job to timeout-minutes.
++              signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS),
++            });
++            // Any non-2xx is not a count: fail closed rather than guess 0 and leave rows stranded unseen.
++            if (countRes.status < 200 || countRes.status > 299) abort(`count gate: HTTP ${countRes.status}`);
++            // "0-9/23" or "*/0": only the total after the slash matters (CLAUDE.md §6: exact shape).
++            const range = /^(?:\*|\d+-\d+)\/(\d+)$/.exec(countRes.headers.get('content-range') ?? '');
++            // A missing or unparseable header is not a zero.
++            if (!range) abort(`count gate: unreadable Content-Range "${countRes.headers.get('content-range')}"`);
++            // Rows waiting in either input queue.
++            const waiting = Number(range[1]);
++            // Logged either way, so the run states what it found.
++            console.log(`count gate (${eventName}): ${waiting} application(s) at discovered, deduped`);
++            // Empty: the common case after a scout that screened everything at insert time.
++            if (waiting === 0) {
++              // Says plainly why nothing ran, so a green idle run is never read as a drain.
++              console.log('SKIP: nothing to drain; no agent called.');
++              // Green: an empty queue is the expected state.
++              process.exit(0);
++            }
++          }
++
+           // Requires a field to be a non-negative integer, named in the abort so the
+           // operator sees WHICH field broke the shape (CLAUDE.md §6: validate the shape,
+           // never ask a lenient parser whether it gave up).
+@@ -306,7 +373,9 @@ jobs:
+           JS
+         # Credentials exist ONLY for this step: the same secret names pregate-sweep.yml uses.
+         env:
+-          # The rehearsal flag, passed through env, never interpolated into the script.
++          # The rehearsal flag, passed through env, never interpolated into the script. On
++          # workflow_run / schedule the input does not exist and this renders as ''; the script
++          # reads '' as a real run (only the exact string 'true' rehearses).
+           DRY_COUNT_ONLY: ${{ inputs.dry_count_only }}
+           # Public project URL, stored as a secret for parity with apply.yml.
+           SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
