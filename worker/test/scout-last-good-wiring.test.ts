@@ -13,16 +13,25 @@ const source = readFileSync(new URL('../src/cli/scout.ts', import.meta.url), 'ut
 
 describe('scout.ts wiring: robots policy C (S16)', () => {
   it('the scout client sends the agent key header, so last-good store writes are not refused (42501)', () => {
-    // The store's put/mark RPCs require the agent key; apply.ts sends it the same way.
-    expect(source).toMatch(/import \{ AGENT_KEY_ENV_VAR, agentKeyHeaders \} from '\.\.\/\.\.\/\.\.\/supabase\/functions\/_shared\/db\/agent-key\.ts';/);
+    // The store's put/mark RPCs require the agent key; since T1 (2026-12-03) the scout takes it from the same
+    // required-key guard as apply.ts, which refuses a missing or blank key before any network call.
+    expect(source).toMatch(/import \{ requireAgentKeyHeaders \} from '\.\.\/agent-key-required\.ts';/);
+    // The guard is called inside main() BEFORE the client is built, so a keyless scout never signs in.
+    const guardAt = source.indexOf('const agentHeaders = requireAgentKeyHeaders();');
+    // Where main() starts: a rename would make indexOf return -1 and let any guardAt pass.
+    const mainAt = source.indexOf('async function main(');
+    // ...so main() must be found, or the ordering check below is vacuous.
+    expect(mainAt).toBeGreaterThan(-1);
+    // The guard sits inside main(), after its start.
+    expect(guardAt).toBeGreaterThan(mainAt);
     // The createClient call that the scout signs in with...
     const createAt = source.indexOf('const client = createClient(');
     // ...found, or this check is vacuous.
-    expect(createAt).toBeGreaterThan(-1);
+    expect(createAt).toBeGreaterThan(guardAt);
     // Its options, up to the sign-in that follows.
     const options = source.slice(createAt, source.indexOf('signInWithPassword', createAt));
-    // ...carry the header from the env var, never a literal key.
-    expect(options).toMatch(/global: \{ headers: agentKeyHeaders\(process\.env\[AGENT_KEY_ENV_VAR\]\) \}/);
+    // ...carry the headers the guard checked, never a literal key and never a second, unchecked env read.
+    expect(options).toMatch(/global: \{ headers: agentHeaders \}/);
   });
 
   it('sets the last-good store after sign-in and before the first robots-gated read', () => {

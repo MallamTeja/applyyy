@@ -16,7 +16,7 @@ import assert from "node:assert/strict";
 // be held to the same closed shape the adapter polls with).
 import { parseWorkdayDescription, parseWorkdayToken, workdayAdapter, workdayDetailUrl } from "./workday.ts";
 // The shared page loop the Workday adapter is driven by in both scouts.
-import { collectBoardPages, MAX_BOARD_PAGES } from "../../ats/registry.ts";
+import { collectBoardPages } from "../../ats/registry.ts";
 // Types only: the fake adapter in the loop tests is shaped against the real contract.
 import type { AtsAdapter } from "../../ats/types.ts";
 
@@ -361,20 +361,36 @@ test("the page loop fails a board whose request body cannot be built", async () 
   assert.equal(fetches, 0);
 });
 
-test("a Workday board over 400 postings fails at the page cap instead of truncating", async () => {
-  // 401 postings need 21 pages of 20; the cap is 20.
+test("a 736-posting Workday board (Amgen, 37 pages) is read whole, not failed at the shared cap of 20", async () => {
+  // Amgen's measured size on 2026-12-03: 736 postings, 37 pages of 20, past the shared cap.
+  const total = 736;
+  // Counts requests, so the test proves every page was asked for, not only that ok came back.
+  let requests = 0;
+  // Serves the page the body names, with the last page short, as the live API does.
   const fetchJson = async (_url: string, body?: string): Promise<unknown> => {
+    // One more page asked for.
+    requests += 1;
     // Page one carries the total; the rest say 0.
     const offset = (JSON.parse(body!) as { offset: number }).offset;
-    // Always a full page, so only the cursor decides when to stop.
-    return wdPage(offset === 0 ? 401 : 0, fullPage(`p${offset}-`));
+    // The postings this offset holds: 20, or what is left on the last page.
+    const ids = fullPage(`p${offset}-`).slice(0, Math.min(20, total - offset));
+    // Page one says 736; later pages say 0, as live.
+    return wdPage(offset === 0 ? total : 0, ids);
   };
-  // Read through the real loop with the real cap.
+  // Read through the real loop with the adapter's own cap, as both scouts do.
   const result = await collectBoardPages(workdayAdapter, TOKEN, fetchJson);
-  // Refused rather than stored as 400 of 401.
-  assert.equal(result.ok, false);
-  // The reason names the cap.
-  if (!result.ok) assert.match(result.reason, new RegExp(`page cap of ${MAX_BOARD_PAGES}`));
+  // Whole: the old shared cap of 20 failed this board with "page cap of 20 reached".
+  assert.equal(result.ok, true, result.ok ? "" : result.reason);
+  // Every posting arrived, none dropped.
+  if (result.ok) assert.equal(result.postings.length, total);
+  // 37 pages, each asked for once.
+  assert.equal(requests, 37);
+});
+
+test("the Workday page cap is exactly what the largest readable total (1999) needs", () => {
+  // A total of 2000 is refused by parse (quirk 4), so 1999 is the biggest board ever read:
+  // 100 pages. Above that the cap never binds; below it a readable board would fail.
+  assert.equal(workdayAdapter.maxPages, Math.ceil(1999 / 20));
 });
 
 test("the page loop sends no body for a GET board", async () => {

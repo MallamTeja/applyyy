@@ -18,9 +18,9 @@
 //    standard strips it from the request), so the cursor cannot reach or confuse
 //    Workday. And the page loop's stall check (`next === url`) still compares whole
 //    strings. A query parameter WOULD be sent, and Workday 400s on what it does not expect.
-// 3. A PAGE IS AT MOST 20 POSTINGS (limit 50 answers 400). With the shared
-//    MAX_BOARD_PAGES of 20, one board read takes at most 400 postings. A bigger board
-//    FAILS at the cap rather than truncating. Narrow it with a facet (below).
+// 3. A PAGE IS AT MOST 20 POSTINGS (limit 50 answers 400). The shared MAX_BOARD_PAGES of 20
+//    would stop a read at 400 postings, so Workday declares its own cap (WORKDAY_MAX_PAGES,
+//    since 2026-12-04). A board past ANY cap still FAILS rather than truncating.
 // 4. `total` CAPS AT 2000, and offset 2000 wraps back to page one's first posting. A
 //    board reporting 2000 cannot be read in full at any page cap, so `parse` refuses it.
 //
@@ -50,6 +50,15 @@ const PAGE_SIZE = 20;
 
 // Workday's `total` ceiling (quirk 4). A board AT this number is "2000 or more".
 const WORKDAY_TOTAL_CAP = 2000;
+
+// The most pages one Workday board read may take: 100, DERIVED from the two limits above so
+// they cannot drift apart. Any total parse accepts (under 2000) fits in 100 pages of 20, so
+// the cap only stops a cursor that misbehaves. The shared cap of 20 failed real boards
+// measured 2026-12-03: Amgen 736 postings (37 pages), PwC 513 (26); Fiserv 393 sat at 20.
+// ponytail: scout-ats paces Workday ~1 s per page, so a 37-page board spends ~37 s of its
+// 100 s budget. Still better than failing at page 20 after spending 20 s. A board whose last
+// count is unknown is estimated at this cap (paced-budget.ts), which a Scan cannot fit.
+export const WORKDAY_MAX_PAGES = Math.ceil(WORKDAY_TOTAL_CAP / PAGE_SIZE);
 
 // The whole token, anchored at both ends so nothing can ride along before or after it.
 // Groups: 1 tenant (lowercase, as Workday hosts are), 2 wd number (no leading zero),
@@ -235,6 +244,8 @@ export const workdayAdapter: AtsAdapter = {
   // Workday board is. Reusing this existing source keeps it Tier 1 (tiers.ts) with no
   // second enum migration.
   discoverySource: "company_career_page",
+  // Big boards need more than the shared 20 pages (see WORKDAY_MAX_PAGES).
+  maxPages: WORKDAY_MAX_PAGES,
 
   // Page one's URL, carrying the explicit first-page cursor so that no cursor-less URL
   // is ever a valid page. Throws on a malformed token; both scouts' catch blocks

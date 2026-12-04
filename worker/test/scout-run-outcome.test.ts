@@ -20,6 +20,8 @@ const CLEAN = {
   dbErrors: [] as string[],
   screenerNotRun: null as string | null,
   budget: FULL_RUN,
+  // No deferrals: the pre-2026-12-04 close, byte for byte.
+  atsDeferred: null as string | null,
   screenWarnings: [] as string[],
   rowsIn: 10,
   rowsOut: 7,

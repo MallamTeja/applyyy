@@ -9,7 +9,7 @@ import { describe, expect, it } from 'vitest';
 // The typed refusal the gate throws; the same class scout-ats's transport throws.
 import { RobotsDisallowedError } from '../../supabase/functions/_shared/http/errors.ts';
 // The unit under test.
-import { BOARD_PAGE_TIMEOUT_MS, readBoardPages, robotsGatedGet, RobotsUnavailableError } from '../src/scout/board-pages.ts';
+import { BOARD_PAGE_TIMEOUT_MS, BoardRateLimitedError, readBoardPages, robotsGatedGet, RobotsUnavailableError } from '../src/scout/board-pages.ts';
 // The pacer both scouts share (D5, 2026-11-21); the worker's own copy was deleted in its favour.
 import { createRequestPacer } from '../../supabase/functions/_shared/http/request-pacer.ts';
 // The edge transport's per-attempt timeout, which the worker page timeout must equal (D5 drift #3).
@@ -93,6 +93,60 @@ describe('readBoardPages', () => {
     const { impl } = fakeFetch(404);
     // The throw is what routes the board into scout.ts's failure bookkeeping.
     await expect(readBoardPages(FAKE_ADAPTER, 'acme', impl, new Map())).rejects.toThrow(/HTTP 404/);
+  });
+});
+
+// LIST-PAGE 429 = DEFERRAL (2026-12-04). Five scout.yml runs: every Workday host answered the FIRST
+// request with 429 and no Retry-After (an IP-range block on the GitHub runner). The list POSTs that
+// got through robots then 429'd too and were counted by failureMark as dead boards. A 429 says "not
+// now", not "this board is broken", so it gets its own type that scout.ts skips without counting.
+describe('readBoardPages list-page 429 (deferral, not failure)', () => {
+  it('a 429 list page throws BoardRateLimitedError carrying the status and URL', async () => {
+    // robots.txt 404 (no rules), so the gate passes and the PAGE is what answers 429.
+    const { impl } = fakeFetch(429);
+    // The rejection, captured so its type and fields can both be checked.
+    const err = await readBoardPages(FAKE_ADAPTER, 'acme', impl, new Map()).catch((e: unknown) => e);
+    // The deferral type scout.ts opts into, not a plain Error that reaches failureMark.
+    expect(err).toBeInstanceOf(BoardRateLimitedError);
+    // Not a robots refusal: robots allowed this page, so calling it one would mislabel it.
+    expect(err).not.toBeInstanceOf(RobotsDisallowedError);
+    // The status, for the skip line.
+    expect((err as BoardRateLimitedError).status).toBe(429);
+    // The page that answered, for the skip line.
+    expect((err as BoardRateLimitedError).url).toBe('https://fake.test/acme?page=1');
+  });
+
+  it('a 429 on page 2 is a plain failure, not a deferral (self-inflicted pagination limit)', async () => {
+    // Page 1 answers 200 and names page 2; page 2 answers 429.
+    const impl = ((url: string | URL | Request): Promise<Response> => {
+      // No robots file: the gate passes, so the pages are what answer.
+      if (String(url).endsWith('/robots.txt')) return Promise.resolve(robotsResponse(NO_ROBOTS));
+      // Page 2 is the one rate-limited.
+      if (String(url).endsWith('page=2')) return Promise.resolve(new Response('', { status: 429 }));
+      // Page 1 as usual.
+      return Promise.resolve(new Response(JSON.stringify(PAGES[String(url)] ?? null), { status: 200 }));
+    }) as typeof fetch;
+    // The rejection.
+    const err = await readBoardPages(FAKE_ADAPTER, 'acme', impl, new Map()).catch((e: unknown) => e);
+    // Still thrown with the status named...
+    expect((err as Error).message).toMatch(/HTTP 429/);
+    // ...but NOT the deferral type: a board that always breaks mid-pagination must show failures,
+    // not sit deferred at the front of the queue forever.
+    expect(err).not.toBeInstanceOf(BoardRateLimitedError);
+  });
+
+  it('a 500 or 403 list page is still a plain failure, not the deferral type', async () => {
+    // Both statuses that must keep counting: a server error and a refusal are not "try later".
+    for (const status of [500, 403]) {
+      // A fresh double per status.
+      const { impl } = fakeFetch(status);
+      // The rejection.
+      const err = await readBoardPages(FAKE_ADAPTER, 'acme', impl, new Map()).catch((e: unknown) => e);
+      // Thrown, with the status named, exactly as before.
+      expect((err as Error).message).toMatch(new RegExp(`HTTP ${status}`));
+      // And NOT the type scout.ts skips, so failureMark still records it.
+      expect(err).not.toBeInstanceOf(BoardRateLimitedError);
+    }
   });
 });
 

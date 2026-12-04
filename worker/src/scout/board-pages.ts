@@ -100,6 +100,35 @@ import { createRequestPacer, PACED_REQUEST_GAP_MS, type RequestPacer } from '../
 // The run's pacer, module-global like RUN_ROBOTS_CACHE: one scout process = one run.
 const RUN_PACER: RequestPacer = createRequestPacer(PACED_REQUEST_GAP_MS);
 
+// LIST-PAGE 429 = DEFERRAL (2026-12-04). Five scout.yml runs (GitHub-hosted runners): the first
+// Workday request of every run was already 429 on every host, never with a Retry-After: an IP-range
+// block, not a rate limit. The list POSTs that got past robots then 429'd and went through
+// failureMark, so a board's consecutive_failures climbed for a block that says nothing about the
+// board. This type lets scout.ts skip it like a robots 429: nothing written, counted as deferred.
+// Only a FIRST-page 429 becomes this type (see the throw site); a later page's 429 stays a counted failure.
+// A SIBLING of RobotsUnavailableError, not a reuse: that class extends RobotsDisallowedError and its
+// message says "robots.txt gate refused", but here robots ALLOWED the page. Reusing it would log a
+// robots refusal that never happened (the mislabel this fixes), and any `instanceof
+// RobotsDisallowedError` reader would count it as one. Plain Error parent: a caller that knows nothing of this type still sees a
+// thrown failure (fails closed, CLAUDE.md §6). No retry: the block outlasts the run, retrying only burns budget.
+export class BoardRateLimitedError extends Error {
+  // The page that answered 429, for the skip line.
+  readonly url: string;
+  // The HTTP status (429 today); kept as a field so the log names it from the response, not the text.
+  readonly status: number;
+
+  constructor(url: string, status: number) {
+    // Same "HTTP <status> on <url>" wording the generic non-ok throw uses, so log greps still match.
+    super(`HTTP ${status} on ${url} (rate limited, deferred)`);
+    // Its own name, so a stack or log says which kind of failure this was.
+    this.name = 'BoardRateLimitedError';
+    // Recorded for the caller.
+    this.url = url;
+    // Recorded for the caller.
+    this.status = status;
+  }
+}
+
 // Read every page of one board. `fetchImpl` and `robotsCache` are injected only so tests
 // can serve pages and robots.txt without a network and without sharing verdicts;
 // production passes neither and gets the global fetch and the run's cache.
@@ -115,6 +144,9 @@ export function readBoardPages(
   // The request pacer, defaulting to the run's (Workday zone gap; other hosts undelayed).
   pacer: RequestPacer = RUN_PACER,
 ): Promise<BoardPagesResult> {
+  // Pages requested for THIS board read, so only a first-page 429 is a deferral (see below).
+  // Local to the call: each board starts at zero.
+  let pagesFetched = 0;
   // The shared loop owns pagination, the cursor-stall check and the page cap.
   // `format` is the adapter's payloadFormat as collectBoardPages resolves it ("json" when undeclared).
   return collectBoardPages(adapter, boardToken, async (pageUrl, body, format) => {
@@ -137,6 +169,13 @@ export function readBoardPages(
         : { method: 'POST', headers: { ...REQUEST_HEADERS, 'Content-Type': 'application/json' }, body, signal: AbortSignal.timeout(BOARD_PAGE_TIMEOUT_MS) };
     // The page; a URL fragment (Workday's cursor) is never sent by fetch.
     const res = await fetchImpl(pageUrl, init);
+    // Counted per response, so the check below knows which page answered.
+    pagesFetched += 1;
+    // A 429 on the FIRST page is "not now" (the runner's IP block): the deferral type, which scout.ts
+    // skips without failureMark. A 429 on page N>1 is a limit our own pagination hit, so it stays the
+    // plain throw below: a board that always breaks mid-pagination must show failures, not sit
+    // deferred at the front of the queue forever. Checked BEFORE the generic throw.
+    if (res.status === 429 && pagesFetched === 1) throw new BoardRateLimitedError(pageUrl, res.status);
     // A non-ok page THROWS rather than returning its body: an error page fed to the
     // parser could parse as an empty board (CLAUDE.md §6). scout.ts's catch records it.
     if (!res.ok) throw new Error(`HTTP ${res.status} ${res.statusText} on ${pageUrl}`);

@@ -522,10 +522,15 @@ describe('T12: the remote scout sends the agent key', () => {
     const { readFileSync } = await import('node:fs');
     // The CLI shell, as shipped.
     const source = readFileSync(new URL('../src/cli/scout-remote.ts', import.meta.url), 'utf8');
-    // The header option on the client, read from the shared env-var name (never a literal, never logged).
-    expect(source).toContain('global: { headers: agentKeyHeaders(process.env[AGENT_KEY_ENV_VAR]) }');
-    // And the helper really comes from the one module the database's check is written against.
-    expect(source).toMatch(/import \{ AGENT_KEY_ENV_VAR, agentKeyHeaders \} from '\.\.\/\.\.\/\.\.\/supabase\/functions\/_shared\/db\/agent-key\.ts';/);
+    // F3 T1 (2026-12-04): the key is now REQUIRED. A keyless run must exit before sign-in, so the CLI calls the
+    // fail-closed guard instead of the lenient helper (which sent no header when unset). Same three checks as
+    // supabase/functions/_shared/db/agent-key.test.ts pins for the other CLIs.
+    // The guard comes from the one worker module that throws on a missing key.
+    expect(source).toMatch(/import\s*\{\s*requireAgentKeyHeaders\s*\}\s*from\s*'\.\.\/agent-key-required\.ts'/);
+    // It is called once, before any client exists, so a missing key stops the run there.
+    expect(source).toMatch(/const\s+agentHeaders\s*=\s*requireAgentKeyHeaders\(\)\s*;/);
+    // The client carries exactly the headers the guard checked (never a literal, never logged).
+    expect(source).toMatch(/global:\s*\{\s*headers:\s*agentHeaders\s*\}/);
   });
 
   it('T12: the helper turns the env value into the header the database checks, and unset into none', async () => {

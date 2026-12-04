@@ -8,8 +8,8 @@
 // reported "skipped" and left unpolled (last_polled_at untouched), so the oldest-first board order puts it first in the
 // next Scan. Never a silent drop.
 //
-// The estimate is the worst the board can need: pages from its last posting count (the count of a never-polled board
-// is unknown, so the cap), plus its robots.txt GET. Unpaced providers cost 0 and are never skipped here, so a
+// The estimate is the worst the board can need: pages from its last posting count (a never-polled board's count is
+// unknown, so UNKNOWN_BOARD_POSTINGS stands in), plus its robots.txt GET. Unpaced providers cost 0 and are never skipped here, so a
 // Greenhouse/Lever/Ashby Scan behaves exactly as before.
 //
 // PURE: node --test runs it (index.ts runs Deno.serve on import).
@@ -22,6 +22,14 @@ import { PACED_REQUEST_GAP_MS } from "../_shared/http/request-pacer.ts";
 // absent here is unpaced.
 const POSTINGS_PER_PAGE: Readonly<Record<string, number>> = { workday: 20, icims: 1 };
 
+// The size assumed for a board whose last count is unknown (null or malformed): 400 postings, the OLD Workday read
+// limit (20 pages of 20) before Workday got its own 100-page cap (2026-12-04). Assuming that cap instead costs
+// 101 requests + the 15 s reserve = 116 s, over the 100 s SCOUT_ATS_BUDGET_MS, so all 12 live never-polled Workday
+// boards (measured 12-04) would be skipped EVERY Scan and never get a count. iCIMS is unchanged: 401 pages is still
+// clipped to its 60-page cap below. ponytail: an unknown board bigger than 400 may overrun the reserve once; its
+// count is then known and the next Scan budgets it exactly.
+const UNKNOWN_BOARD_POSTINGS = 400;
+
 // What a started paced board must leave after its own requests: the feed pass and the run close (the scan's
 // FEED_PROBE_MIN_REMAINING_MS, 15 s), so finishing one board can never starve the run's last writes.
 export const PACED_BOARD_RESERVE_MS = 15_000;
@@ -32,11 +40,11 @@ export function pacedRequestEstimate(provider: string, lastJobCount: number | nu
   const perPage = POSTINGS_PER_PAGE[provider];
   // Unpaced: no gap is ever waited.
   if (perPage === undefined) return 0;
-  // Pages the last count needs. A null (never polled) or malformed count is unknown, so the worst case: the cap.
+  // A null (never polled) or malformed count is unknown: assume UNKNOWN_BOARD_POSTINGS, never zero or the full cap.
+  const count = lastJobCount === null || !Number.isInteger(lastJobCount) || lastJobCount < 0 ? UNKNOWN_BOARD_POSTINGS : lastJobCount;
+  // Pages that count needs.
   // iCIMS adds its sitemap page (perPage 1 = one page per job, after the listing).
-  const pages = lastJobCount === null || !Number.isInteger(lastJobCount) || lastJobCount < 0
-    ? maxPages
-    : perPage === 1 ? lastJobCount + 1 : Math.max(1, Math.ceil(lastJobCount / perPage));
+  const pages = perPage === 1 ? count + 1 : Math.max(1, Math.ceil(count / perPage));
   // Capped at what one read may take, plus the robots.txt GET.
   return Math.min(pages, maxPages) + 1;
 }

@@ -24,9 +24,9 @@ import { createPlaywrightPage, SUBMISSION_IMPLEMENTED } from '../playwright-page
 // why it must never be handed one of the form pages.
 import { createResumeRenderer } from '../resume-renderer.ts';
 import { resolveSubmissionMode } from '../submission-mode.ts';
-// The machine-agent proof header, the same builder the edge functions use (relative path,
-// as this worker already imports other _shared modules, so no install or lockfile write).
-import { AGENT_KEY_ENV_VAR, agentKeyHeaders } from '../../../supabase/functions/_shared/db/agent-key.ts';
+// The machine-agent proof header, REQUIRED: built by the edge functions' own builder, and
+// refused when missing, empty or whitespace, so the guard and the sent header are one value.
+import { requireAgentKeyHeaders } from '../agent-key-required.ts';
 
 /** Read a required environment variable or fail loudly at startup. */
 function required(name: string): string {
@@ -79,8 +79,9 @@ async function main(): Promise<void> {
   // refused with 42501, so the run could do nothing but fail on its first claim.
   // Checked here, before sign-in, so the log says WHICH secret is missing
   // instead of surfacing a database refusal from deep inside the loop. Nothing
-  // has been claimed yet, so no row can be stranded by this stop.
-  required(AGENT_KEY_ENV_VAR);
+  // has been claimed yet, so no row can be stranded by this stop. Whitespace counts as
+  // missing too: agentKeyHeaders would send no header for it (2026-12-03).
+  const agentHeaders = requireAgentKeyHeaders();
   const supabaseUrl = required('SUPABASE_URL');
   const anonKey = required('SUPABASE_ANON_KEY');
   const email = required('APPLYY_APP_USER_EMAIL');
@@ -104,9 +105,9 @@ async function main(): Promise<void> {
   // every query runs under exactly the same RLS policies as the dashboard.
   const client = sdk.createClient(supabaseUrl, anonKey, {
     // The applier advances status as 'applier', which the database refuses without the agent
-    // key once its hash is seeded (20261008160000). From the APPLYY_AGENT_KEY Actions secret;
-    // unset means no header, which is today's behaviour.
-    global: { headers: agentKeyHeaders(process.env[AGENT_KEY_ENV_VAR]) },
+    // key once its hash is seeded (20261008160000). From the APPLYY_AGENT_KEY Actions secret,
+    // already checked non-blank at the top of main(), so the header is always present.
+    global: { headers: agentHeaders },
     auth: {
       // A CI runner has no browser storage and the process is thrown away after
       // the run, so persisting a session would write a credential to disk for

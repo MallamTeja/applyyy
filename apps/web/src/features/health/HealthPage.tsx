@@ -89,6 +89,9 @@ import { describeEmptyState } from '../../data/readState';
    `error_detail`. Imported rather than parsed inline so the parity test can
    round-trip it against the writer. */
 import { parseRuleWarnings } from '../../data/ruleWarnings';
+/* The shape-validating reader for the scout's `ats_deferred:` segment, so a
+   provider the scout mostly could not read stops hiding behind "succeeded". */
+import { blockedProviders, pickDeferralRun } from '../../data/atsDeferred';
 /* Whether the console can reach a database at all.
    IMPORTING THIS IS LOAD-BEARING BEYOND THIS PANEL: `supabase.ts` enforces the
    anon-key rule at module scope, and until something imported it that check
@@ -171,10 +174,47 @@ export function RuleWarningsNote({
   );
 }
 
+/* Providers whose boards the agent's newest CLOSED run mostly deferred.
+ *
+ * WHY (2026-12-04). Workday deferred 71 of 73 boards per scout run and this
+ * page still read "ran and succeeded": the run did succeed, on 2 boards. The
+ * verdict is about TIMING and stays so; this note says what the timing hides.
+ *
+ * Renders nothing when no provider crossed the threshold, or when the segment
+ * is absent or malformed: a count the parser cannot trust is never shown.
+ * Exported so a test can render it on its own. */
+export function AtsDeferredNote({
+  run,
+}: {
+  /* The agent's newest closed run (`pickDeferralRun`), or null when none. */
+  readonly run: AgentRunRow | null;
+}): ReactElement | null {
+  /* Only blocked providers; the threshold lives in one place, atsDeferred.ts. */
+  const blocked = run === null ? [] : blockedProviders(run.error_detail);
+  /* Nothing blocked: no note, so the row reads as its verdict says. */
+  if (blocked.length === 0) return null;
+  return (
+    <>
+      {blocked.map((reading) => (
+        /* The caveat class: amber "a human should look", already themed via
+           light-dark() tokens. One line per provider, keyed by its unique id. */
+        <span key={reading.provider} className="table__run-caveat">
+          {/* Provider and both counts, then the consequence, so a succeeded
+              run cannot be read as "fine". One string, so it is one text
+              node; DATA, which React escapes. */}
+          {`${reading.provider}: ${reading.deferred} of ${reading.attempted} boards deferred in the last finished run; their jobs are not being read.`}
+        </span>
+      ))}
+    </>
+  );
+}
+
 /* Agent freshness panel: roster-driven table showing age since last run.
  * Driven by the HEALTH_ROSTER (AGENT_NAMES minus `human`), not query results, so
  * missing agents are visible. */
-function AgentFreshnessPanel({
+/* Exported (2026-12-04) so a test can render the real row wiring - run pick,
+   note and row emphasis together - from a hand-built read, without the hook. */
+export function AgentFreshnessPanel({
   read,
 }: {
   /* The whole read, not just the rows. A panel handed only rows cannot tell
@@ -253,6 +293,29 @@ function AgentFreshnessPanel({
                  test and the text, and two calls could drift apart. */
               const runErrors =
                 entry === undefined ? null : describeRunErrors(entry.lastRun);
+              /* The newest CLOSED run of this agent that carries an
+                 `ats_deferred:` segment (the edge scout-ats run under the same
+                 agent writes none), from the window plus the
+                 W9 per-agent lookup (entry.lastRun), so an agent pushed out of
+                 the window still shows its reading and an open run cannot hide
+                 the last one mid-run. */
+              const deferralRun =
+                entry === undefined
+                  ? null
+                  : pickDeferralRun<AgentRunRow>(
+                      [
+                        /* The conclusive read's rows; none otherwise. */
+                        ...(read.state.kind === 'rows' ? read.state.rows : []),
+                        /* The agent's own newest run, if the window missed it. */
+                        ...(entry.lastRun === null ? [] : [entry.lastRun]),
+                      ],
+                      agent,
+                    );
+              /* Computed once: drives the row emphasis below, so a mostly
+                 deferred provider makes the row impossible to scan past. */
+              const deferring =
+                deferralRun !== null &&
+                blockedProviders(deferralRun.error_detail).length > 0;
 
               return (
                 <tr
@@ -260,7 +323,11 @@ function AgentFreshnessPanel({
                   /* Emphasis only, never filtering. Hiding a healthy row would
                      make this page unable to prove it looked at everything. */
                   className={
-                    entry !== undefined && needsAttention(entry.verdict)
+                    /* Deferral joins the verdict here, not inside verdictFor:
+                       the verdict is a timing claim, and a blocked provider is
+                       not a timing fact. The row still cannot look healthy. */
+                    (entry !== undefined && needsAttention(entry.verdict)) ||
+                    deferring
                       ? 'table__row--attention'
                       : undefined
                   }
@@ -359,6 +426,9 @@ function AgentFreshnessPanel({
                         <RuleWarningsNote
                           run={read.ruleWarningRuns.get(agent) ?? null}
                         />
+                        {/* Providers the newest closed run mostly deferred:
+                            the "succeeded" above may cover 2 boards of 73. */}
+                        <AtsDeferredNote run={deferralRun} />
 
                         {/* A run that opened and never closed, older than a
                             whole cycle. For the Applier this is the

@@ -33,6 +33,15 @@ describe("pacedRequestEstimate", () => {
     assert.equal(pacedRequestEstimate("icims", null, 60), 61);
   });
 
+  test("a never-polled Workday board fits a fresh Scan under the 100-page Workday cap (12 live boards, 12-04)", () => {
+    // Unknown size assumes the old 20 pages, not the new cap: 20 pages + robots = 21 requests.
+    assert.equal(pacedRequestEstimate("workday", null, 100), 21);
+    // So a fresh Scan (the 100 s SCOUT_ATS_BUDGET_MS) starts it: 21 s + the 15 s reserve. At the cap it needed 116 s.
+    assert.equal(pacedBoardSkip("workday", null, 100, 100_000), null);
+    // A KNOWN big board still costs its real pages (Amgen 736 = 37 pages + robots).
+    assert.equal(pacedRequestEstimate("workday", 736, 100), 38);
+  });
+
   test("unpaced providers cost no pacing", () => {
     // Greenhouse, Lever, Ashby: zero.
     for (const provider of ["greenhouse", "lever", "ashby"]) assert.equal(pacedRequestEstimate(provider, 400, 20), 0);

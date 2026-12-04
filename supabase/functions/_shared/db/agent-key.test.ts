@@ -48,12 +48,23 @@ test("the edge client (createAppUserClient) attaches the agent key header", () =
   assert.match(src, /global:\s*\{\s*headers:\s*agentKeyHeaders\(readEnv\(AGENT_KEY_ENV_VAR\)\)\s*\}/);
 });
 
-test("the worker applier and assist CLIs attach the agent key header", () => {
-  // The only two worker clients that call advance_application_status as a machine agent.
-  for (const rel of ["../../../../worker/src/cli/apply.ts", "../../../../worker/src/cli/assist.ts"]) {
-    // Each builds its own client inline, so each is checked.
+test("the agent-keyed worker CLIs fail closed on a missing key and attach the header", () => {
+  // F3 T1 (2026-12-04): these CLIs no longer send agentKeyHeaders(process.env[...]) directly,
+  // because that sends NO header for an unset key and the run only fails later at the DB.
+  // They now call requireAgentKeyHeaders(), which throws on a missing key before any client exists.
+  // Every worker CLI that builds an agent-keyed client; scout-remote.ts joined in the same F3 T1 round.
+  const clis = ["apply.ts", "apply-kit.ts", "assist.ts", "scout.ts", "scout-remote.ts"];
+  // Each CLI builds its own client inline, so each file is checked on its own.
+  for (const name of clis) {
+    // Resolve from this test file, so the check works from any cwd.
+    const rel = `../../../../worker/src/cli/${name}`;
+    // Read the CLI source once for the three shape checks below.
     const src = source(rel);
-    // Same shape: the builder fed from process.env, inside global headers.
-    assert.match(src, /global:\s*\{\s*headers:\s*agentKeyHeaders\(process\.env\[AGENT_KEY_ENV_VAR\]\)\s*\}/, rel);
+    // 1. The fail-closed helper is imported from the worker module that owns it.
+    assert.match(src, /import\s*\{\s*requireAgentKeyHeaders\s*\}\s*from\s*'\.\.\/agent-key-required\.ts'/, `${rel}: import`);
+    // 2. It is called and its result kept, so the throw happens before the client is built.
+    assert.match(src, /const\s+agentHeaders\s*=\s*requireAgentKeyHeaders\(\)\s*;/, `${rel}: call`);
+    // 3. That result is what the client sends as its global headers; nothing else is.
+    assert.match(src, /global:\s*\{\s*headers:\s*agentHeaders\s*\}/, `${rel}: global headers`);
   }
 });

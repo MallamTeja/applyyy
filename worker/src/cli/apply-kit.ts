@@ -33,8 +33,8 @@ import { createPlaywrightPage } from '../playwright-page.ts';
 import { createResumeRenderer } from '../resume-renderer.ts';
 // The client shape the gateway accepts.
 import type { SupabaseLike } from '../supabase-gateway.ts';
-// The agent-key header: the note insert is admitted for agent 'applier' only with it.
-import { AGENT_KEY_ENV_VAR, agentKeyHeaders } from '../../../supabase/functions/_shared/db/agent-key.ts';
+// The agent-key header, REQUIRED: the note insert is admitted for agent 'applier' only with it.
+import { requireAgentKeyHeaders } from '../agent-key-required.ts';
 
 /** A required environment variable, or a loud failure naming where it comes from. */
 function required(name: string): string {
@@ -93,8 +93,9 @@ async function main(): Promise<void> {
   const startedAt = Date.now();
   // Read up front too, so a bad cap fails before a browser starts.
   const sweepCap = applicationId === undefined ? readSweepCap() : 0;
-  // Required up front: without it the note insert fails closed with 42501.
-  required(AGENT_KEY_ENV_VAR);
+  // Required up front: without it the note insert fails closed with 42501. Whitespace-only
+  // counts as missing, because agentKeyHeaders would send no header for it.
+  const agentHeaders = requireAgentKeyHeaders();
   // Connection and the ordinary app-user account, exactly as the applier signs in (RLS applies).
   const supabaseUrl = required('SUPABASE_URL');
   // Public by design; authority comes from the signed-in user's JWT.
@@ -111,7 +112,7 @@ async function main(): Promise<void> {
   // The agent-key header on every request; no stored session.
   const client = sdk.createClient(supabaseUrl, anonKey, {
     // The key that admits the note insert as agent 'applier'.
-    global: { headers: agentKeyHeaders(process.env[AGENT_KEY_ENV_VAR]) },
+    global: { headers: agentHeaders },
     // A one-shot CLI: nothing to persist, nothing to refresh.
     auth: { persistSession: false, autoRefreshToken: false },
   });

@@ -35,6 +35,11 @@ import { readBoardPages, robotsGatedGet } from '../scout/board-pages.ts';
 // D1 (2026-11-18): robots.txt answered 429/5xx, so the policy is unknown: skip the board this
 // run without a failure mark. Checked by type in the catch below, never by message text.
 import { RobotsUnavailableError } from '../scout/board-pages.ts';
+// 2026-12-04: a list page that answered 429 (robots allowed it). Same skip, same reason: "not now"
+// says nothing about the board, so no failure mark. Its own type, so the log never calls it robots.
+import { BoardRateLimitedError } from '../scout/board-pages.ts';
+// The per-provider deferral counts, and the `ats_deferred:` segment they become on the run row.
+import { atsDeferredSegment, providerTally, type DeferralTally } from '../scout/deferral-trace.ts';
 // Disappearance marking with the edge's own planner (2026-11-05): this cron scout never marked any.
 import { applyBoardLiveness, readLivenessSnapshot } from '../scout/liveness-marking.ts';
 // The Workday detail read (2026-11-05): one run per scout run, so its read cap spans every board.
@@ -47,9 +52,9 @@ import { createDeadline } from '../../../supabase/functions/_shared/agent/deadli
 // in worker/test/scout-run-outcome.test.ts because this file cannot be imported by a test.
 import { SCOUT_BUDGET_MS, boardsWithinBudget, scoutRunClose } from '../scout/run-outcome.ts';
 import type { AtsProvider, JobInsert } from '../../../packages/shared-types/src/tables.ts';
-// The agent key header (the env var name and the header builder apply.ts uses): the robots
-// last-good store's write RPCs refuse a client without it (42501).
-import { AGENT_KEY_ENV_VAR, agentKeyHeaders } from '../../../supabase/functions/_shared/db/agent-key.ts';
+// The agent key header, REQUIRED (the same guard apply.ts uses): the robots last-good store's
+// write RPCs refuse a client without it (42501).
+import { requireAgentKeyHeaders } from '../agent-key-required.ts';
 // Robots policy C (S16, 2026-11-24): the Supabase-backed last-good robots store and the process
 // seam board-pages.ts reads, so a Workday robots 429 no longer stops every board for the run.
 import { makeLastGoodStore, setRobotsLastGoodStore } from '../../../supabase/functions/_shared/robots/last-good-store.ts';
@@ -80,6 +85,10 @@ interface WatchlistRow {
 const BATCH_SIZE = 50;
 
 async function main(): Promise<void> {
+  // THE AGENT KEY, first: a keyless scout signed in, opened an agent_runs row and polled boards
+  // with every robots last-good write refused (42501). Refused here instead, before any network
+  // call; scout.yml always passes the secret, so only a misconfigured run stops (2026-12-03).
+  const agentHeaders = requireAgentKeyHeaders();
   console.log('[applyy-scout] starting ATS job board discovery scan...');
   // THE RUN BUDGET (W40), started first so sign-in and the context load count against it:
   // the job timeout in scout.yml counts them too.
@@ -93,9 +102,8 @@ async function main(): Promise<void> {
 
   const client = createClient(supabaseUrl, anonKey, {
     // The agent key, as apply.ts sends it: the last-good store's put/mark RPCs refuse a keyless
-    // client. From the APPLYY_AGENT_KEY env var; unset means no header, so store reads still work
-    // and a refused write falls back to today's fail-closed refusal.
-    global: { headers: agentKeyHeaders(process.env[AGENT_KEY_ENV_VAR]) },
+    // client. From the APPLYY_AGENT_KEY env var, checked non-blank at the top of main().
+    global: { headers: agentHeaders },
     auth: { persistSession: false, autoRefreshToken: false },
   });
 
@@ -259,6 +267,12 @@ async function main(): Promise<void> {
   // D1 (2026-11-18): boards skipped because robots.txt answered 429/5xx. Log-only, and
   // deliberately NOT a failure: nothing is written to the board, so it goes first next run.
   let totalRobotsDeferred = 0;
+  // 2026-12-04: boards attempted and deferred per ats_provider (robots 429/5xx + list-page 429).
+  // Unlike the counters above it is NOT log-only: it reaches error_detail as `ats_deferred:`, so a
+  // run that deferred 71 of 73 Workday boards no longer closes looking like a clean one.
+  const atsDeferrals: DeferralTally = new Map();
+  // Boards deferred for a list-page 429, for the summary line (robots ones keep their own counter).
+  let totalListDeferred = 0;
   const now = new Date();
 
   // THE SCREENER'S CONTEXT, LOADED ONCE FOR THE WHOLE RUN. The rules, the blocklist, the
@@ -339,12 +353,19 @@ async function main(): Promise<void> {
       continue;
     }
 
+    // This provider's counts. Taken after the adapter check, so "attempted" means "a request was
+    // going to be made", and before the try, so the catch below can bump `deferred` on it.
+    const deferTally = providerTally(atsDeferrals, board.ats_provider);
+    // Counted now, so a board whose poll throws still counts as attempted.
+    deferTally.attempted += 1;
+
     console.log(`[applyy-scout] polling ${board.company_name} on ${board.ats_provider} (${board.board_token})...`);
 
     try {
       // EVERY PAGE, OR A FAILED BOARD. A paginated board (SmartRecruiters, 100 per page)
       // read as one response stored page one only. A non-ok page now THROWS into the
-      // catch below, which records the failure exactly as the old non-ok branch did.
+      // catch below, which records the failure exactly as the old non-ok branch did
+      // (except a 429, since 2026-12-04: deferred there without a failure mark).
       const parseResult = await readBoardPages(adapter, board.board_token);
 
       if (!parseResult.ok) {
@@ -556,11 +577,26 @@ async function main(): Promise<void> {
       if (err instanceof RobotsUnavailableError) {
         // Counted for the summary line.
         totalRobotsDeferred += 1;
+        // And for the run row's `ats_deferred:` segment, against this board's provider.
+        deferTally.deferred += 1;
         // log, not error: this is the planned "retry later" path, not a failed poll.
         // The cause, named honestly: a policy C backoff (source 'deferred') made NO robots GET, so
         // its null status is not a 429; only a 'wait' (also null) is a 429 with Retry-After.
         const cause = err.source === 'deferred' ? 'no read, policy C 24 h backoff' : `HTTP ${err.status ?? '429 Retry-After'}`;
         console.log(`[applyy-scout] deferred ${board.company_name}: robots.txt unavailable (${cause}), retry next run, failure count unchanged. ${msg}`);
+        // Next board; nothing written for this one.
+        continue;
+      }
+      // 2026-12-04: the FIRST list page answered 429 after robots allowed it (a later page's 429 is a plain failure). On GitHub runners
+      // this is an IP-range block (no Retry-After, every Workday host), not a dead board, so it
+      // takes the robots skip: no failureMark, counted as deferred. Any other status falls through.
+      if (err instanceof BoardRateLimitedError) {
+        // Counted for the summary line.
+        totalListDeferred += 1;
+        // And for the run row's `ats_deferred:` segment.
+        deferTally.deferred += 1;
+        // log, not error: the planned "retry later" path. Named as a list 429, never as robots.
+        console.log(`[applyy-scout] deferred ${board.company_name}: list page HTTP ${err.status}, retry next run, failure count unchanged. ${msg}`);
         // Next board; nothing written for this one.
         continue;
       }
@@ -581,6 +617,8 @@ async function main(): Promise<void> {
   console.log(`[applyy-scout] boards failed for going empty: ${totalEmptiedBoards}`);
   // Same always-print rule: "0 deferred" must not look like "the robots skip never ran".
   console.log(`[applyy-scout] boards deferred for robots.txt 429/5xx (no failure counted): ${totalRobotsDeferred}`);
+  // Same always-print rule, for the list-page 429 skip (2026-12-04).
+  console.log(`[applyy-scout] boards deferred for a list-page 429 (no failure counted): ${totalListDeferred}`);
   // Always printed, zero included: "0 marked" and "liveness never ran" must not look alike.
   console.log(`[applyy-scout] liveness: ${totalMarkedDisappeared} marked disappeared, ${totalReappeared} reappeared, ${totalLivenessRefused} board(s) refused or skipped.`);
   // THE SCREENER'S OWN COUNTERS, reported separately from the discovery counters because
@@ -627,6 +665,8 @@ async function main(): Promise<void> {
     screenerNotRun: screenContext.ok ? null : screenContext.reason,
     // The W40 tally, for the `deadline:` note.
     budget: budgetOutcome,
+    // 2026-12-04: `ats_deferred: <provider>=<deferred>/<attempted>,...`, or `ats_deferred: none`: always written.
+    atsDeferred: atsDeferredSegment(atsDeferrals),
     // Rule warnings, de-duplicated across boards.
     screenWarnings,
     // Same counters as before.

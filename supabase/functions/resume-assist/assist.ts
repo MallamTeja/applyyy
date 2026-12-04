@@ -680,6 +680,7 @@ const SYSTEM_INSTRUCTION = [
   /* S9k (Teja 2026-11-23 21:21-21:22, live row 957991ec): "put harness eng at first place ... in ai skill grp" was sent as a
      bullet move, and "rm some aim skills to fill it in one line only" was read as a personal-details ask. */
   'Skills inside a group: {"op":"move_skill","name":"Harness Engineering","category":"AI","place":1} puts a printed skill at that place within its own group; a skill is never a bullet, so never send move with a skill. {"op":"fit_group","name":"AI","lines":1} makes a group fit that many printed lines: the app removes its least job-relevant skills and keeps the AI group at 5 or more. The owner types fast: read "aim skills", "ai skill grp", "harnes rng" as the closest SKILL GROUPS or SKILLS name; such a message is about the resume, never about personal details.',
+  // T3 (2026-12-03): parseAssistOps also refuses such an op in code (identityRefusal); this line only saves the round trip.
   'Personal details (name, email, phone, links, location) are never changed in this chat: send no op, and the note says in one line that they change on the Master profile page.',
   /* What this page cannot do, and where it is done instead (2026-11-04), so a request no op covers gets
      a plain answer with a place to go, not an invented op or a claimed change. */
@@ -916,6 +917,66 @@ const WHY = {
   // An op kind outside the closed union, or an op that is not even an object.
   unknownKind: "The AI proposed a kind of change this page cannot make.",
 } as const;
+
+/* PERSONAL DETAILS ARE NEVER CHANGED BY CHAT (T3, 2026-12-03). Teja 2026-11-21 18:54: the chat is "full autonomous ...
+   except those personal details", and since S44a the server applies every kept op with no Apply click, so the prompt
+   line saying so was the only guard. A prompt is not a control (CLAUDE.md §6): these refuse it in code, before apply.
+   Two questions, two checks:
+     1. Does the op TARGET an identity field? A closed set of names, matched per path segment after case and spaces are
+        dropped, so "Identity.Email", " email " and "full_name" all land. No real target collides: bullet, entry and
+        AVAILABLE ids are b0/e0/m0/n0, the summary is "summary", sections are TAILOR_SECTION_KINDS.
+     2. Does the op WRITE contact data into resume text? Only an email address or a phone number, and only one the text it
+        replaces did not already hold, so an edit that keeps an existing address is not refused. URLs are deliberately
+        out: project links and tool names ("Next.js", "github.com/...") already live in master bullets, and refusing them
+        would refuse ordinary edits. Name and location as free words cannot be told from prose, so they rely on (1). */
+// Every name an identity field goes by in an op's target; a segment of a dotted/slashed path counts on its own.
+const IDENTITY_FIELDS: ReadonlySet<string> = new Set(["identity", "contact", "contacts", "personal", "header", "name", "fullname", "email", "mail", "phone", "mobile", "links", "link", "linkedin", "github", "portfolio", "website", "location", "address", "city"]);
+// The one sentence every identity refusal carries, naming where the owner changes these instead (the prompt's own words).
+export const PERSONAL_DETAILS_WHY = "Personal details (name, email, phone, links, location) are changed on the Master profile page, not in this chat.";
+// An email address anywhere in a string; global, so every address in one bullet is read.
+const EMAIL_IN_TEXT = /[a-z0-9._%+-]+@[a-z0-9-]+(?:\.[a-z0-9-]+)*\.[a-z]{2,}/gi;
+/* A run that could hold a phone number: digits joined by any separator a phone is written with (space . - en/em dash / _
+   and brackets), counted by digits below. The 12-04 review found "98765–43210" (en dash) and "+91 98765/43210" (slash)
+   split into short runs that were never counted, so every separator a person types between digit groups is in the class. */
+const PHONE_RUN = /\+?\d[\d\s().\-–—/_]*\d/g;
+/* Fewest digits a phone number has (a national number is ten). There is NO upper cap, on purpose: the greedy run swallows a
+   neighbouring number ("98765 43210 (2019-2024)" is one 18-digit run), and a cap of fifteen let that run through as "not a
+   phone". Fail-closed: any run of ten or more digits counts, so a date range, an IP or two counts side by side
+   ("01.2020-12.2023", "192.168.100.200", "120000 300000") are refused too. ponytail: that false positive only costs the
+   owner a re-ask; telling them from a phone needs a guess, and a wrong guess leaks a number onto a resume. */
+const PHONE_MIN_DIGITS = 10;
+
+// The emails (lower-cased) and phone numbers (digits only) a text holds, normalised so "the same one" compares equal.
+function contactsIn(text: string): string[] {
+  // Each address once per spelling, case aside (an address is case-insensitive in practice).
+  const emails = (text.match(EMAIL_IN_TEXT) ?? []).map((email) => email.toLowerCase());
+  /* Each candidate run reduced to its digits, kept when it has at least a phone number's digit count. A whole run is the
+     unit, so an old phone kept beside new digits reads as a new run and refuses: the fail-closed side of "is it new". */
+  const phones = (text.match(PHONE_RUN) ?? []).map((run) => run.replace(/\D/g, "")).filter((digits) => digits.length >= PHONE_MIN_DIGITS);
+  // Both kinds in one list: either one is a personal detail.
+  return [...emails, ...phones];
+}
+
+// True when a target field names an identity field, in any case, spacing or path form ("Identity.Email", "contact/phone").
+function namesIdentity(value: unknown): boolean {
+  // Only a string can name a field; any other shape is left to the kind's own checks.
+  if (typeof value !== "string") return false;
+  // Lower-cased, spaces dropped ("Full Name" -> "fullname"), split into path segments, each tested against the closed set.
+  return value.toLowerCase().replace(/\s+/g, "").split(/[./:_-]+/).some((segment) => IDENTITY_FIELDS.has(segment));
+}
+
+/* The refusal for an op that touches a personal detail, or null. `before` is the text an edit replaces (undefined for any
+   other op), so contact data already in that text is not counted as new. Exported for the unit tests. */
+export function identityRefusal(raw: Record<string, unknown>, before: string | null | undefined): string | null {
+  // (1) The target fields every kind uses: a bullet/entry id, a section name, an entry id.
+  if ([raw.id, raw.section, raw.entry].some(namesIdentity)) return PERSONAL_DETAILS_WHY;
+  // What the replaced text already held, so keeping it is not an edit to it.
+  const had = new Set(contactsIn(before ?? ""));
+  // (2) Every field that becomes printed text: bullet/summary/title text, a skill or group name.
+  const written = [raw.text, raw.name, raw.category].filter((value): value is string => typeof value === "string").flatMap(contactsIn);
+  // Any new email or phone number refuses the op.
+  return written.some((contact) => !had.has(contact)) ? PERSONAL_DETAILS_WHY : null;
+}
 
 // The op as the AI proposed it, in a few words for the operator (2026-11-04), at most ~120 characters.
 // A known bullet or entry is named by its own words (the operator never sees "b3"), else by the id the
@@ -1641,6 +1702,10 @@ export function parseAssistOps(
   const check = (raw: unknown): AssistOp | string => {
     // Not an object: no kind to read.
     if (!isRecord(raw)) return WHY.unknownKind;
+    // T3: a personal detail is refused before any kind's own checks, so no kind, known or not, can write one.
+    const personal = identityRefusal(raw, raw.op === "edit" ? current.get(textField(raw.id)) : undefined);
+    // Refused with where it is changed instead; nothing is claimed, so a later valid op in the batch still lands.
+    if (personal !== null) return personal;
     // The op kind decides which fields matter.
     if (raw.op === "edit") {
       // The target id and the new text.

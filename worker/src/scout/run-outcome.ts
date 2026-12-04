@@ -88,6 +88,10 @@ export interface ScoutRunTally {
   readonly screenerNotRun: string | null;
   // How far the board loop got before the budget.
   readonly budget: BatchOutcome;
+  // The `ats_deferred: workday=71/73,...` segment (deferral-trace.ts). The CLI always passes one
+  // (`ats_deferred: none` when nothing was deferred); null writes no segment. Required, like
+  // screenerNotRun, so a caller cannot drop the trace by omission (2026-12-04).
+  readonly atsDeferred: string | null;
   // De-duplicated rule warnings from the cascade.
   readonly screenWarnings: Iterable<string>;
   // Jobs processed, and application rows created.
@@ -118,9 +122,13 @@ export function scoutRunClose(tally: ScoutRunTally): {
 } {
   // The screener fallback is a counted error: it is the reason the queue goes unscreened.
   const errorCount = tally.dbErrors.length + (tally.screenerNotRun === null ? 0 : 1);
-  // Short facts first (screener, then budget), so withRuleWarnings's length cap can only
+  // Short facts first (deferrals, screener, then budget), so withRuleWarnings's length cap can only
   // eat the tail of the db error list. The list is capped at 20, as it always was.
   const segments = [
+    // 2026-12-04: deferrals per provider. A short fact, so FIRST: inside the capped summary head
+    // (never the cut tail) and before `rule_warnings:`, which the web parser needs to stay LAST.
+    // Not an error: it adds nothing to error_count, so a deferral-only run stays `succeeded`.
+    tally.atsDeferred,
     // The W12 label, with the loader's own reason.
     tally.screenerNotRun === null ? null : `screener_not_run: ${tally.screenerNotRun}`,
     // `deadline: attempted N of M; K left for next run`, or null when every board ran.

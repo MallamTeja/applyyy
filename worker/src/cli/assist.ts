@@ -24,8 +24,8 @@ import { createRobotsCheck } from '../apply-one.ts';
 import { createFormUrlResolver, fetchJson, supabaseBoardLookup } from '../form-url.ts';
 // The real database port for the flow.
 import { createSupabaseAssistGateway } from '../assist/supabase-assist-gateway.ts';
-// The machine-agent proof header, the same builder the edge functions use.
-import { AGENT_KEY_ENV_VAR, agentKeyHeaders } from '../../../supabase/functions/_shared/db/agent-key.ts';
+// The machine-agent proof header, REQUIRED, built by the same builder the edge functions use.
+import { requireAgentKeyHeaders } from '../agent-key-required.ts';
 
 /** Read a required environment variable or fail loudly at startup. */
 // Plain function: several call sites share it and nothing else needs the logic.
@@ -90,8 +90,9 @@ async function main(): Promise<void> {
   // as cli/apply.ts requires it. Without it the database refuses every 'applier' call
   // (claim, advance, release) with 42501. Checked here, before sign-in and before a browser
   // opens, so the error names the missing variable instead of a refusal from deep inside the
-  // flow. Nothing has been claimed yet, so this stop cannot strand a row.
-  required(AGENT_KEY_ENV_VAR);
+  // flow. Nothing has been claimed yet, so this stop cannot strand a row. Whitespace-only
+  // counts as missing, because agentKeyHeaders would send no header for it.
+  const agentHeaders = requireAgentKeyHeaders();
   // The project endpoint.
   const supabaseUrl = required('SUPABASE_URL');
   // Public key; real authority comes from the user's JWT below.
@@ -115,7 +116,7 @@ async function main(): Promise<void> {
     // Assist parks the row as 'applier' (approved -> applying -> blocked_needs_human), which
     // needs the agent key once its hash is seeded (20261008160000). Read from the local
     // APPLYY_AGENT_KEY env, which main() has already required above, so the header is present.
-    global: { headers: agentKeyHeaders(process.env[AGENT_KEY_ENV_VAR]) },
+    global: { headers: agentHeaders },
     // No session file on disk: this is a credential, and the process is short-lived.
     auth: { persistSession: false, autoRefreshToken: false },
   });
