@@ -137,6 +137,38 @@ const OR_EQUIVALENT_AFTER = /\bor (?:the )?equivalent\b/i;
 // before matching, or the plus would detach from the number.
 const ZERO_WIDTH = /[​-‍﻿]/g;
 
+// "Five (5) years", "three (3) years", "3 (three) years" (L3 leak, 2026-12-04): the bracketed repeat sits
+// between the number and the unit, so YEARS never matched and a hard minimum read as none. Collapsing it
+// to the first number ($1) before matching lets every other rule judge the sentence as usual.
+const PAREN_NUM = new RegExp(String.raw`\b(\d+|one|two|three|four|five|six|seven|eight|nine|ten)\s*\(\s*(?:\d+|one|two|three|four|five|six|seven|eight|nine|ten)\s*\)`, "gi");
+
+// "Minimum 18 years of age" is an AGE bar, not experience (L3, 2026-12-04): "minimum" satisfied
+// CONTEXT_BEFORE and 18 is under MAX_PLAUSIBLE_YEARS, so 84 rows in 30 days would have dropped at ceiling 1.
+const AGE_AFTER = /^\W*(?:of\s+age|old|or\s+older)\b/i;
+
+// The third way past the context gate (L3, 2026-12-04): a bullet that OPENS with the years, like
+// "- 3+ years with SQL databases" or "Overall 10+ years of proven mastery". Only punctuation, an
+// "overall"/"total"/"minimum", or a REQUIREMENT label ("Experience:", "Qualifications:") may come before the
+// number, so a mid-sentence bio ("Our founder brings 15+ years in product management") never qualifies. A free
+// "Label:" was allowed at first, and review caught "Duration: 2 years with rotations" (a programme length) as 2.
+const OPENS_SENTENCE = /^\W*(?:(?:overall|total|minimum|experience|exp|requirements?|qualifications?|yoe)\s*:?\s*)?$/i;
+
+// The words that make "N years <preposition> ..." about the CANDIDATE's work: a role, a technical field, or a
+// qualifier of experience. CONTEXT_AFTER's own words already pass the gate on their own, so this list only holds
+// what it lacks ("with SQL databases", "as a backend engineer", "in enterprise technical support"). Company prose
+// ("in business and growing", "of growth", "with a leading bank", "as a Great Place to Work") names none of them.
+const BULLET_NOUN = String.raw`(?:engineers?|developers?|architects?|analysts?|scientists?|administrators?|consultants?|programmers?|testers?|roles?|positions?|technical|support|devops|sre|sql|databases?|data|software|backend|back[- ]end|frontend|front[- ]end|full[- ]stack|cloud|infrastructure|platforms?|security|systems?|web|mobile|qa|testing|production|operations|proven|professional|industry|relevant|related|progressive)\b`;
+
+// ...and the bullet must tie the years to work right after the unit: a work verb directly ("running production
+// databases"), or of/in/as/with/specifically/focused followed within three words by a BULLET_NOUN. Bare "at" and
+// "of" are gone since review: "15+ years at the forefront of AI" and "5 years of growth" read as 15 and 5.
+const WORK_PREP_AFTER = new RegExp(
+  // Verb branch, then the preposition branch with at most three filler words before the noun.
+  String.raw`^\s+(?:(?:leading|managing|running|delivering|provisioning)\b|(?:of|in|as|with|specifically|focused)\s+(?:[\w'’.,/&-]+\s+){0,3}?${BULLET_NOUN})`,
+  // Case-insensitive because JDs capitalise freely ("SQL", "DevOps").
+  "i",
+);
+
 // A matched number as a number, words included. YEARS only lets a known word or digits (with one
 // decimal point) through, so a word lookup or Number() always yields a finite value here.
 const toYears = (token: string): number => WORD_NUMBERS[token.toLowerCase()] ?? Number(token);
@@ -179,15 +211,18 @@ export function requiredExperienceYears(title: string, description: string | nul
     take(toYears(match[1]!));
   }
 
-  // The body as plain text, entities decoded, zero-width characters gone.
-  const text = (stripHtml(description) ?? "").replace(ZERO_WIDTH, "");
+  // The body as plain text, entities decoded, zero-width characters gone, and "Five (5)" collapsed to "Five".
+  const text = (stripHtml(description) ?? "").replace(ZERO_WIDTH, "").replace(PAREN_NUM, "$1");
   // Whether the current section is a preferred one. A JD starts in its requirements.
   let inPreferredSection = false;
 
   // Lines first (stripHtml turns <li> and <p> into newlines), then sentences within a line.
   for (const line of text.split("\n")) {
-    // Sentence ends and bullet glyphs split a line into separately judged statements.
-    for (const piece of line.split(/(?<=[.!?;])\s+|•/)) {
+    // Sentence ends and bullet glyphs split a line into separately judged statements. The glyph split is a
+    // lookahead since 2026-12-04, so a bullet piece keeps its "•" and the bullet path below can see it.
+    for (const [pieceIndex, piece] of line.split(/(?<=[.!?;])\s+|(?=•)/).entries()) {
+      // A piece that starts its line or a "•" bullet: only these may take the bullet path (L3).
+      const opensLine = pieceIndex === 0 || piece.startsWith("•");
       // Whitespace around a piece carries nothing.
       const sentence = piece.trim();
       // Empty pieces come from double separators.
@@ -213,13 +248,17 @@ export function requiredExperienceYears(title: string, description: string | nul
         if (UPPER_BOUND_BEFORE.test(before)) continue;
         // "4 year degree": a degree's length, not work experience.
         if (DEGREE_AFTER.test(after)) continue;
+        // "18 years of age": an age bar, not work experience (see AGE_AFTER).
+        if (AGE_AFTER.test(after)) continue;
         // No work word right after (the match itself included, for "YOE") and no requirement word
         // right before: company prose or a benefit, whatever the rest of the sentence says.
         const near = sentence.slice(at, at + match[0].length + CONTEXT_AFTER_CHARS);
         // The words just before the number.
         const lead = sentence.slice(Math.max(0, at - CONTEXT_BEFORE_CHARS), at);
-        // Neither side ties the years to the candidate's work.
-        if (!CONTEXT_AFTER.test(near) && !CONTEXT_BEFORE.test(lead)) continue;
+        // A requirement bullet that opens with the years and ties them to work by a preposition (L3, see OPENS_SENTENCE).
+        const bullet = opensLine && OPENS_SENTENCE.test(sentence.slice(0, at)) && WORK_PREP_AFTER.test(after);
+        // Neither side ties the years to the candidate's work, and it is not such a bullet.
+        if (!CONTEXT_AFTER.test(near) && !CONTEXT_BEFORE.test(lead) && !bullet) continue;
         // "ideally with 3+ years" is a wish.
         if (SOFT_BEFORE.test(before)) continue;
         // "3+ years ... is a plus" is a wish.

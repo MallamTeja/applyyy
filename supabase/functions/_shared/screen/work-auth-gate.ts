@@ -215,6 +215,10 @@ const COUNTRIES: readonly { readonly name: string; readonly patterns: readonly R
     "jaipur", "jodhpur", "udaipur", "bhopal", "indore", "patna", "ranchi", "bhubaneswar", "guwahati", "kochi", "cochin", "thiruvananthapuram",
     "trivandrum", "coimbatore", "madurai", "mysuru", "mysore", "mangaluru", "mangalore", "visakhapatnam", "vizag", "vijayawada", "warangal",
     "nagpur", "nashik", "thane", "navi mumbai", "panaji", "mohali", "ludhiana", "amritsar", "kanpur", "varanasi", "agra", "faridabad",
+    // 2026-12-04 L5: Indian spellings and neighbourhoods live rows wrote alone (the "bengalru" typo, Mumbai's Powai/Bandra/
+    // Andheri/Malad, Bengaluru's Whitefield/Manyata, Hyderabad's Gachibowli), so the new US/foreign aliases cannot
+    // leave such a part resolving abroad only.
+    "bhubaneshwar", "bengalru", "powai", "bandra", "andheri", "malad", "whitefield", "gachibowli", "manyata",
   ])] },
   // Visa-free work for Indians by treaty.
   { name: "Nepal", patterns: [words(["nepal", "kathmandu", "lalitpur", "pokhara"])] },
@@ -246,54 +250,94 @@ const COUNTRIES: readonly { readonly name: string; readonly patterns: readonly R
         // 2026-11-11: "Any State" is the US "any of the 50 states" phrasing (RainFocus a4a74262). A part that also names
         // India still resolves to India too, so "any state in India" stays authorised.
         "any state",
+        // 2026-12-04 L5: US cities and phrasings that passed as unknown on 30 days of live rows. Ambiguous names stay out
+        // (Reading, Richmond, Durham, Cambridge, Springfield, Parkville, Bowie, Salt Lake): a UK/AU twin would drop wrongly.
+        "tampa", "memphis", "charlotte", "orlando", "evanston", "pleasanton", "rockville", "tysons", "cincinnati", "canonsburg",
+        // More live US cities; "st\. paul" escapes the dot so it never matches "st paul" by accident of the wildcard.
+        "wenatchee", "old greenwich", "west palm beach", "st\\. paul", "saint paul", "southaven", "marietta", "sandston",
+        // Run-together and coast phrasings boards write for the US ("USCA", "NewYork", "SanJose", "East Coast").
+        "east coast", "west coast", "usca", "district of columbia", "newyork", "sanjose", "toledo", "knoxville", "greensboro", "allentown",
       ]),
       // Codes only safe case-sensitively: "US" (not "us"), "SF", "NY", and ", XX" state codes.
       // AR, GA, IN, MN, OR, TN and UT are left out: they are also Indian codes (Arunachal, Goa,
       // India itself, Manipur, Odisha, Tamil Nadu, Uttarakhand), so "Coimbatore, TN" or
       // "Jaipur, IN" would resolve to the US and drop. Without them such a part is unknown and
       // kept; a US city in those states is kept too unless its name is in the list above.
-      /\bUS\b|\bSF\b|\bNY\b|,\s*(?:AL|AK|AZ|CA|CO|CT|DE|FL|HI|ID|IL|IA|KS|KY|LA|ME|MD|MA|MI|MS|MO|MT|NE|NV|NH|NJ|NM|NC|ND|OH|OK|PA|RI|SC|SD|TX|VT|VA|WA|WV|WI|WY|DC)\b/,
+      // 2026-12-04 L5: a dash also introduces the code ("Remote - CA", "Austin - TX"), the second most common live form after
+      // the comma. Same code list, so "Remote - GA" / "Chennai - TN" stay unknown and kept.
+      /\bUS\b|\bSF\b|\bNY\b|(?:,|\s-)\s*(?:AL|AK|AZ|CA|CO|CT|DE|FL|HI|ID|IL|IA|KS|KY|LA|ME|MD|MA|MI|MS|MO|MT|NE|NV|NH|NJ|NM|NC|ND|OH|OK|PA|RI|SC|SD|TX|VT|VA|WA|WV|WI|WY|DC)\b/,
     ],
   },
   // Canada; "CAN" and ", BC" only in capitals.
   { name: "Canada", patterns: [words(["canada", "toronto", "vancouver", "montreal", "montréal", "ottawa", "ontario", "quebec", "alberta", "british columbia", "manitoba", "nova scotia", "b\\.c\\.",
     // 2026-11-11: Acceldata 8feb1dd5 "Kitchener" passed as unknown; the Waterloo-region and other tech cities.
-    "kitchener", "waterloo", "calgary", "edmonton", "winnipeg", "halifax", "mississauga", "markham", "burnaby", "saskatoon", "regina", "québec"]), /\bCAN\b|,\s*BC\b/] },
+    "kitchener", "waterloo", "calgary", "edmonton", "winnipeg", "halifax", "mississauga", "markham", "burnaby", "saskatoon", "regina", "québec",
+    // 2026-12-04 L5: provinces and a capital live rows named alone.
+    "prince edward island", "charlottetown", "new brunswick", "newfoundland"]), /\bCAN\b|,\s*BC\b/] },
   // The UK, its nations and cities.
-  { name: "United Kingdom", patterns: [words(["uk", "united kingdom", "england", "scotland", "wales", "northern ireland", "london", "bristol", "belfast", "manchester", "edinburgh", "glasgow", "leeds", "cardiff", "sheffield", "nottingham", "liverpool", "newcastle"]), /\bGB\b/] },
+  // United Kingdom: the names on this line predate L5; the row was split on 2026-12-04 so each L5 addition below carries its own why-comment.
+  { name: "United Kingdom", patterns: [words(["uk", "united kingdom", "england", "scotland", "wales", "northern ireland", "london", "bristol", "belfast", "manchester", "edinburgh", "glasgow", "leeds", "cardiff", "sheffield", "nottingham", "liverpool", "newcastle",
+    // 2026-12-04 L5: UK towns and a county that passed as unknown ("Reading" stays out: also Reading, PA).
+    "great britain", "oxfordshire", "henley-on-thames", "basildon", "chelmsford", "peterborough", "hitchin", "bury st edmunds"]), /\bGB\b/] },
   // Ireland ("Northern Ireland" is the UK).
   { name: "Ireland", patterns: [/(?<!northern )\bireland\b|\bdublin\b|\bgalway\b|\blimerick\b/i] },
   // Continental Europe, one row each, from the live strings.
-  { name: "France", patterns: [words(["france", "paris", "lyon", "toulouse", "marseille", "bordeaux", "lille", "nantes", "grenoble", "sophia antipolis", "île-de-france", "ile-de-france"])] },
+  // France: the names on this line predate L5; the row was split on 2026-12-04 so each L5 addition below carries its own why-comment.
+  { name: "France", patterns: [words(["france", "paris", "lyon", "toulouse", "marseille", "bordeaux", "lille", "nantes", "grenoble",
+    // 2026-12-04 L5: Rennes passed as unknown.
+    "rennes", "sophia antipolis", "île-de-france", "ile-de-france"])] },
   { name: "Germany", patterns: [words(["germany", "ger", "berlin", "munich",
+    // 2026-12-04 L5: Bad Homburg and Duisburg passed as unknown.
+    "bad homburg", "duisburg",
     // 2026-11-11: Invesco 2de04f18 "Frankfurt, Hesse" passed as unknown; the other big cities and the states boards write.
     "münchen", "frankfurt", "hamburg", "cologne", "köln", "stuttgart", "düsseldorf", "dusseldorf", "leipzig", "dresden", "karlsruhe", "nuremberg", "nürnberg", "heidelberg", "hanover", "hannover", "bonn", "mannheim", "darmstadt",
     "hesse", "hessen", "bavaria", "bayern", "baden-württemberg", "baden-wurttemberg", "north rhine-westphalia", "nordrhein-westfalen", "saxony", "sachsen", "deutschland"])] },
-  { name: "Netherlands", patterns: [words(["netherlands", "amsterdam", "rotterdam", "utrecht", "eindhoven", "the hague", "den haag", "delft", "groningen", "holland"])] },
+  // Netherlands: the names on this line predate L5; the row was split on 2026-12-04 so each L5 addition below carries its own why-comment.
+  { name: "Netherlands", patterns: [words(["netherlands", "amsterdam", "rotterdam", "utrecht", "eindhoven", "the hague", "den haag", "delft", "groningen", "holland",
+    // 2026-12-04 L5: Breda and Capelle (aan den IJssel) passed as unknown.
+    "breda", "capelle"])] },
   { name: "Spain", patterns: [words(["spain", "valencia", "seville", "sevilla", "malaga", "málaga", "bilbao", "zaragoza", "madrid", "barcelona"])] },
   { name: "Portugal", patterns: [words(["portugal", "porto", "braga", "coimbra", "lisbon"])] },
   { name: "Poland", patterns: [words(["poland", "wroclaw", "wrocław", "poznan", "poznań", "lodz", "łódź", "katowice", "kraków", "warsaw", "gdańsk", "gdansk", "krakow"])] },
-  { name: "Italy", patterns: [words(["italy", "rome", "roma", "turin", "torino", "florence", "firenze", "bologna", "naples", "napoli", "milano", "milan"])] },
-  { name: "Switzerland", patterns: [words(["switzerland", "zürich", "geneva", "genève", "geneve", "basel", "lausanne", "bern", "lugano", "schweiz", "suisse", "zurich", "zug"])] },
+  // Italy: the names on this line predate L5; the row was split on 2026-12-04 so each L5 addition below carries its own why-comment.
+  { name: "Italy", patterns: [words(["italy", "rome", "roma", "turin", "torino", "florence", "firenze", "bologna", "naples", "napoli", "milano", "milan",
+    // 2026-12-04 L5: Catania passed as unknown.
+    "catania"])] },
+  // Switzerland: the names on this line predate L5; the row was split on 2026-12-04 so each L5 addition below carries its own why-comment.
+  { name: "Switzerland", patterns: [words(["switzerland", "zürich", "geneva", "genève", "geneve", "basel", "lausanne", "bern", "lugano", "schweiz", "suisse", "zurich", "zug",
+    // 2026-12-04 L5: Swiss towns that passed as unknown, with and without the umlaut.
+    "lucerne", "luzern", "winterthur", "dübendorf", "dubendorf", "solothurn"])] },
   { name: "Austria", patterns: [words(["austria", "wien", "graz", "linz", "salzburg", "innsbruck", "österreich", "vienna"])] },
-  { name: "Belgium", patterns: [words(["belgium", "antwerp", "ghent", "gent", "leuven", "liège", "bruxelles", "brussels"])] },
+  // Belgium: the names on this line predate L5; the row was split on 2026-12-04 so each L5 addition below carries its own why-comment.
+  { name: "Belgium", patterns: [words(["belgium", "antwerp", "ghent", "gent", "leuven", "liège", "bruxelles", "brussels",
+    // 2026-12-04 L5: the Dutch spelling and two towns that passed as unknown.
+    "brussel", "zaventem", "louvain-la-neuve"])] },
   { name: "Luxembourg", patterns: [words(["luxembourg"])] },
   { name: "Denmark", patterns: [words(["denmark", "odense", "copenhagen", "aarhus"])] },
   // Malmö and Gothenburg added 2026-11-04 (13 live "Malmö" rows passed).
   { name: "Sweden", patterns: [words(["sweden", "uppsala", "lund", "linköping", "linkoping", "stockholm", "malmö", "malmo", "gothenburg", "göteborg"])] },
   { name: "Norway", patterns: [words(["norway", "bergen", "trondheim", "stavanger", "oslo"])] },
-  { name: "Finland", patterns: [words(["finland", "helsinki", "tampere"])] },
+  // Finland: the names on this line predate L5; the row was split on 2026-12-04 so each L5 addition below carries its own why-comment.
+  { name: "Finland", patterns: [words(["finland", "helsinki", "tampere",
+    // 2026-12-04 L5: Espoo passed as unknown.
+    "espoo"])] },
   { name: "Iceland", patterns: [words(["iceland", "reykjavík", "reykjavik"])] },
   { name: "Czech Republic", patterns: [words(["czech", "brno", "ostrava", "czechia", "praha", "prague"])] },
   { name: "Romania", patterns: [words(["romania", "cluj", "cluj-napoca", "iasi", "iași", "timisoara", "timișoara", "brasov", "bucharest"])] },
-  { name: "Serbia", patterns: [words(["serbia", "belgrade"])] },
+  // Serbia: the names on this line predate L5; the row was split on 2026-12-04 so each L5 addition below carries its own why-comment.
+  { name: "Serbia", patterns: [words(["serbia", "belgrade",
+    // 2026-12-04 L5: Novi Sad passed as unknown.
+    "novi sad"])] },
   { name: "Slovenia", patterns: [words(["slovenia", "ljubljana"])] },
   { name: "Lithuania", patterns: [words(["lithuania", "vilnius"])] },
   { name: "Greece", patterns: [words(["greece", "thessaloniki", "athens"])] },
   { name: "North Macedonia", patterns: [words(["north macedonia", "skopje", "ohrid", "debar"])] },
   { name: "Kosovo", patterns: [words(["kosovo", "pristina"])] },
   // The Middle East.
-  { name: "Israel", patterns: [words(["israel", "haifa", "herzliya", "jerusalem", "petah tikva", "ra'anana", "raanana", "netanya", "beersheba", "tel aviv", "kfar saba"])] },
+  // Israel: the names on this line predate L5; the row was split on 2026-12-04 so each L5 addition below carries its own why-comment.
+  { name: "Israel", patterns: [words(["israel", "haifa", "herzliya", "jerusalem", "petah tikva", "ra'anana", "raanana", "netanya", "beersheba", "tel aviv", "kfar saba",
+    // 2026-12-04 L5: Ramat Gan and Kinneret passed as unknown.
+    "ramat gan", "kinneret"])] },
   // Arabic: Dubai, Abu Dhabi (two spellings), the Emirates (two spellings), Sharjah.
   { name: "United Arab Emirates", patterns: [words(["uae", "united arab emirates", "dubai", "abu dhabi", "sharjah"]), arabic(["دبي", "أبوظبي", "ابوظبي", "الإمارات", "الامارات", "الشارقة"])] },
   // Arabic: Qatar, Doha.
@@ -323,17 +367,41 @@ const COUNTRIES: readonly { readonly name: string; readonly patterns: readonly R
   { name: "China", patterns: [words(["china", "shenzhen", "hangzhou", "guangzhou", "chengdu", "nanjing", "suzhou", "wuhan", "xian", "xi'an", "beijing", "shanghai"])] },
   { name: "Japan", patterns: [words(["japan", "osaka", "kyoto", "yokohama", "fukuoka", "nagoya", "sapporo", "tokyo"])] },
   { name: "South Korea", patterns: [words(["korea", "seoul"])] },
-  { name: "Taiwan", patterns: [words(["taiwan", "taipei"])] },
+  // Taiwan: the names on this line predate L5; the row was split on 2026-12-04 so each L5 addition below carries its own why-comment.
+  { name: "Taiwan", patterns: [words(["taiwan", "taipei",
+    // 2026-12-04 L5: Hsinchu passed as unknown.
+    "hsinchu"])] },
   { name: "Malaysia", patterns: [words(["malaysia", "kuala lumpur"])] },
-  { name: "Philippines", patterns: [words(["philippines", "manila"])] },
-  { name: "Vietnam", patterns: [words(["vietnam", "ho chi minh"])] },
+  // Philippines: the names on this line predate L5; the row was split on 2026-12-04 so each L5 addition below carries its own why-comment.
+  { name: "Philippines", patterns: [words(["philippines", "manila",
+    // 2026-12-04 L5: a misspelling boards wrote and three cities that passed as unknown.
+    "phillipines", "taguig", "makati", "cebu"])] },
+  // Vietnam: the names on this line predate L5; the row was split on 2026-12-04 so each L5 addition below carries its own why-comment.
+  { name: "Vietnam", patterns: [words(["vietnam", "ho chi minh",
+    // 2026-12-04 L5: Hanoi and Da Nang passed as unknown.
+    "hanoi", "da nang"]),
+    // 2026-12-04 L5: "VN" only in capitals, so no English word can match it.
+    /\bVN\b/] },
   // Added 2026-11-04 (7 live "Bangkok" rows passed). Visa-free for Indian tourists, not for work.
   { name: "Thailand", patterns: [words(["thailand", "bangkok"])] },
-  { name: "Australia", patterns: [words(["australia", "brisbane", "perth", "adelaide", "canberra", "new south wales", "queensland", "nsw", "sydney", "melbourne"])] },
+  // Australia: the names on this line predate L5; the row was split on 2026-12-04 so each L5 addition below carries its own why-comment.
+  { name: "Australia", patterns: [words(["australia", "brisbane", "perth", "adelaide", "canberra",
+    // 2026-12-04 L5: the ACT's full name passed as unknown.
+    "australian capital territory", "new south wales", "queensland", "nsw", "sydney", "melbourne"])] },
   { name: "New Zealand", patterns: [words(["new zealand", "wellington", "christchurch", "auckland"])] },
   // The Americas outside the US and Canada. "(?<!new )" keeps New Mexico in the US.
-  { name: "Brazil", patterns: [words(["brazil", "rio de janeiro", "belo horizonte", "curitiba", "porto alegre", "florianópolis", "florianopolis", "recife", "brasília", "brasilia", "campinas", "brasil", "são paulo", "sao paulo"])] },
-  { name: "Mexico", patterns: [/(?<!new )\bmexico\b/i, /,\s*MX\b/] },
+  // Brazil: the names on this line predate L5; the row was split on 2026-12-04 so each L5 addition below carries its own why-comment.
+  { name: "Brazil", patterns: [words(["brazil", "rio de janeiro", "belo horizonte", "curitiba", "porto alegre", "florianópolis", "florianopolis", "recife", "brasília", "brasilia", "campinas", "brasil", "são paulo", "sao paulo",
+    // 2026-12-04 L5: São José dos Campos passed as unknown.
+    "são josé dos campos", "sao jose dos campos"])] },
+  // Mexico: the names on this line predate L5; the row was split on 2026-12-04 so each L5 addition below carries its own why-comment.
+  { name: "Mexico", patterns: [
+    // 2026-12-04 L5: "CDMX" (Ciudad de México) passed as unknown; case-insensitive, it is no English word.
+    /(?<!new )\bmexico\b|\bcdmx/i,
+    // 2026-12-04 L5: "MEX - Remote" and a bare "MX" passed as unknown. Capitals only, and "MX" only alone or after a comma,
+    // so "mx" inside other text never resolves to Mexico.
+    /,\s*MX\b|^\s*MX\s*$|\bMEX\b/,
+  ] },
   // Added 2026-11-04: Thoughtworks graduate roles in Santiago and Quito reached the queue.
   { name: "Chile", patterns: [words(["chile"])] },
   // Same source.
@@ -354,7 +422,12 @@ const COUNTRIES: readonly { readonly name: string; readonly patterns: readonly R
   { name: "Argentina", patterns: [words(["argentina", "buenos aires", "córdoba, argentina", "rosario"])] },
   { name: "Colombia", patterns: [words(["colombia", "bogotá", "bogota", "medellín", "medellin", "cali, colombia"])] },
   { name: "Peru", patterns: [words(["peru", "perú", "lima, peru"])] },
-  { name: "Costa Rica", patterns: [words(["costa rica", "san josé, costa rica", "heredia"])] },
+  // Costa Rica: the names on this line predate L5; the row was split on 2026-12-04 so each L5 addition below carries its own why-comment.
+  { name: "Costa Rica", patterns: [words(["costa rica", "san josé, costa rica", "heredia",
+    // 2026-12-04 L5: Escazú passed as unknown, with and without the accent.
+    "escazu", "escazú"]),
+    // 2026-12-04 L5: the ISO alpha-3 "CRI", capitals only.
+    /\bCRI\b/] },
   { name: "Uruguay", patterns: [words(["uruguay", "montevideo"])] },
   { name: "South Africa", patterns: [words(["south africa", "cape town", "johannesburg", "durban", "pretoria"])] },
   { name: "Nigeria", patterns: [words(["nigeria", "lagos", "abuja"])] },
@@ -363,6 +436,20 @@ const COUNTRIES: readonly { readonly name: string; readonly patterns: readonly R
   { name: "Pakistan", patterns: [words(["pakistan", "karachi", "lahore", "islamabad"])] },
   { name: "Bangladesh", patterns: [words(["bangladesh", "dhaka"])] },
   { name: "Sri Lanka", patterns: [words(["sri lanka", "colombo"])] },
+  // 2026-12-04 L5: countries with no row before, each named alone by a live row that passed as unknown.
+  { name: "Armenia", patterns: [words(["armenia", "yerevan"])] },
+  // Kazakhstan by its name and its two largest cities.
+  { name: "Kazakhstan", patterns: [words(["kazakhstan", "almaty", "astana"])] },
+  // Ghana by its name and capital.
+  { name: "Ghana", patterns: [words(["ghana", "accra"])] },
+  // Morocco by its name and its two tech cities.
+  { name: "Morocco", patterns: [words(["morocco", "casablanca", "rabat"])] },
+  // El Salvador by its name only ("San Salvador" contains it anyway).
+  { name: "El Salvador", patterns: [words(["el salvador"])] },
+  // Honduras by its name and its two largest cities.
+  { name: "Honduras", patterns: [words(["honduras", "san pedro sula", "tegucigalpa"])] },
+  // Panama by its name (Panama City, Florida is foreign too, so either reading drops alike).
+  { name: "Panama", patterns: [words(["panama"])] },
   { name: "Mauritius", patterns: [words(["mauritius", "ebene"])] },
 ];
 
@@ -429,6 +516,8 @@ const REGIONS: readonly { readonly patterns: readonly RegExp[]; readonly members
   { patterns: [words(["dach"])], members: ["Germany", "Austria", "Switzerland"] },
   { patterns: [words(["nordics", "nordic", "scandinavia"])], members: ["Denmark", "Sweden", "Norway", "Finland", "Iceland"] },
   { patterns: [words(["benelux"])], members: ["Belgium", "Netherlands", "Luxembourg"] },
+  // 2026-12-04 L5: "Oceania" passed as unknown; it holds no India.
+  { patterns: [words(["oceania"])], members: ["Australia", "New Zealand"] },
   { patterns: [words(["anz"])], members: ["Australia", "New Zealand"] },
   { patterns: [words(["africa"])], members: ["South Africa", "Nigeria", "Kenya", "Egypt", "Mauritius"] },
   // The whole Americas ("AMER" is MongoDB's spelling).

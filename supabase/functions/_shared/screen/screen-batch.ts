@@ -23,7 +23,7 @@ import { screenJob, type ScreenableJob, type ScreenContext } from "../filter/cas
 import { atsJobKeyOf } from "../filter/cascade.ts";
 // Stage 0, which runs AHEAD of the cascade rather than as a tenth rule — Teja asked that
 // the cascade not change, and a title comparison is cheaper than any rule in it.
-import { screenTechRole, type TechGatePreferences } from "./tech-gate.ts";
+import { blankTitleLooksSoftware, screenTechRole, type TechGatePreferences } from "./tech-gate.ts";
 // Stage 0b, the work-authorisation gate: same outside-the-cascade placement, same reason.
 import { ashbyLocationFields, boardLocationHints, screenWorkAuth, type RemoteLocationPolicy } from "./work-auth-gate.ts";
 // The JD's required years, the producer the cascade's experience_ceiling rule never had (11-04).
@@ -284,7 +284,12 @@ export function planScreenedApplications(
     // "Matched nothing configured" on a title alone is missing data, not a verdict (CLAUDE.md section 6; live: 668
     // Workday rows dropped tech_gate_unclassified in 3 days with an empty body), so for a blank JD it is no drop. A
     // title the gate REJECTS (an exclusion, a title rule) still drops below by its own code: the title is there to judge.
-    const techDrop = techVerdict.drop && !(blank && techVerdict.code === "tech_gate_unclassified");
+    // NARROWED 2026-12-04 (L1): the waiver now needs a title that looks like software ON ITS OWN
+    // (tech-gate.ts blankTitleLooksSoftware). Measured 14 d: 76 blank-JD rows passed on the old waiver, 0 were rescued by
+    // their JD after jd-refetch, and the 43 Workday non-tech ones ("Remote Sales Representative 1", "Index Design
+    // Intern", "Analyst | Bangalore") were dropped only later by the matcher pre-gate. A blank-JD row with a software
+    // title still reaches Ready to tailor, as the 11-18 ruling asks; any other drops with the gate's own existing code.
+    const techDrop = techVerdict.drop && !(blank && techVerdict.code === "tech_gate_unclassified" && blankTitleLooksSoftware(entry.row.title));
 
     // A stage-0 rejection short-circuits the cascade entirely.
     // techVerdict.drop repeated only so TypeScript narrows the verdict to its drop shape (code, reason) inside.

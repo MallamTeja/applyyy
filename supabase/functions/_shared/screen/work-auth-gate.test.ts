@@ -796,3 +796,55 @@ test("R: ashbyLocationFields reads a non-object payload as absent fields", () =>
   // null, a string and an array all yield no hints, never a throw or a guessed value.
   for (const payload of [null, "Remote", [1]]) assert.deepEqual(boardLocationHints("ashby", ashbyLocationFields(payload)), NO_BOARD_HINTS);
 });
+
+// --- 2026-12-04 L5: foreign places the resolver did not know passed as "unknown" -----------------------------------
+// The 11-05 ruling stands: an unknown place KEEPS. So the fix only teaches the resolver more places; these strings are
+// live location_raw values (30-day sample) that resolved to nothing and so leaked through to Teja.
+
+// Each string must now resolve abroad and drop; the comment names the addition it exercises.
+const L5_FOREIGN: readonly string[] = [
+  // Serbia's second city.
+  "Novi Sad",
+  // A US city with no state.
+  "Tampa",
+  // The dash form of a US state code.
+  "Remote - CA",
+  // A new country row (Armenia).
+  "Yerevan",
+  // The capital-letter ISO code for Mexico beside a remote word.
+  "MEX - Remote",
+  // Two Vietnamese cities split by " OR ".
+  "Hanoi OR Ho Chi Minh City",
+];
+
+test("2026-12-04 L5: unrecognised foreign cities now drop (Novi Sad, Tampa, Remote - CA, Yerevan, MEX - Remote, Hanoi OR Ho Chi Minh City)", () => {
+  // Each string in turn, so a failure names it.
+  for (const location of L5_FOREIGN) {
+    // Dropped under Teja's list and the default remote policy.
+    assert.equal(screenWorkAuth(job(location), TEJA, UNLOCKED).drop, true, `"${location}" was kept`);
+  }
+});
+
+test("2026-12-04 L5 controls keep: Bengalru, Powai, Coimbatore, TN, Leh, LA, Jaipur - RJ, Remote - GA, Hyderabad", () => {
+  // Indian places, including the two forms the new dash rule and new aliases could over-match.
+  const keeps: readonly string[] = [
+    // The live typo, now an India alias.
+    "Bengalru",
+    // A Mumbai neighbourhood, now an India alias.
+    "Powai",
+    // TN is Tamil Nadu: excluded from the US code list in both the comma and the dash form.
+    "Coimbatore, TN",
+    "Chennai - TN",
+    // LA is also Ladakh: Leh names India, so the part is authorised whatever LA means.
+    "Leh, LA",
+    "Leh - LA",
+    // RJ (Rajasthan) is no US code.
+    "Jaipur - RJ",
+    // GA is Goa: excluded from the dash form too, so this remote names no place and keeps.
+    "Remote - GA",
+    // A plain Indian city.
+    "Hyderabad",
+  ];
+  // Each control keeps; the message names it.
+  for (const location of keeps) assert.equal(screenWorkAuth(job(location), TEJA, UNLOCKED).drop, false, `"${location}" was dropped`);
+});

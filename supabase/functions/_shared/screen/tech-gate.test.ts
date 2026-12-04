@@ -23,7 +23,7 @@ import { test } from "node:test";
 // Strict, so `drop: false` never quietly compares equal to undefined.
 import assert from "node:assert/strict";
 // Extension-suffixed specifier so this runs under Deno and `node --test` alike.
-import { screenTechRole, toTechGatePreferences, type TechGatePreferences } from "./tech-gate.ts";
+import { blankTitleLooksSoftware, screenTechRole, SENIOR_GRADE_TITLE, seniorityGradeDrop, toTechGatePreferences, type TechGatePreferences } from "./tech-gate.ts";
 
 // A realistic preference set, shaped like the `search_preferences` row it is read from.
 const PREFS: TechGatePreferences = {
@@ -349,14 +349,16 @@ const LIVE_LIKE: TechGatePreferences = {
 };
 
 // THE LEAK: "Intern" alone recognised a legal role, which then reached awaiting_approval.
-test("level word: 'Intern, Company Secretary' is dropped as tech_gate_unclassified", () => {
+// FLIPPED 2026-12-04 (L4): still dropped, but now by the earlier title rule 3 (d), a level word on a non-tech
+// function, so the code is title_non_software instead of tech_gate_unclassified. The drop itself is unchanged.
+test("level word: 'Intern, Company Secretary' is dropped (title_non_software since L4, 2026-12-04)", () => {
   // The live title, with a non-technical description head.
   const verdict = screenTechRole("Intern, Company Secretary", "Department Name: Legal", LIVE_LIKE);
-  // Dropped with the existing closed code, and the reason names the level term.
+  // Dropped with an existing closed code, and the reason names the level word and the function.
   assert.deepEqual(verdict, {
     drop: true,
-    code: "tech_gate_unclassified",
-    reason: `"Intern, Company Secretary" matched only the level term "Intern" and no technical word`,
+    code: "title_non_software",
+    reason: `"Intern, Company Secretary" is an entry-level role ("Intern") in a non-software function ("Company Secretary")`,
   });
 });
 
@@ -795,4 +797,145 @@ test("vague title: a company or location suffix is still rescued ('Engineer - Ta
   assert.deepEqual(screenTechRole("Engineer - Target India-1", null, LIVE_PREFS), { drop: false });
   // A city.
   assert.deepEqual(screenTechRole("Intern - Pune", null, LIVE_PREFS), { drop: false });
+});
+
+// --- L2 / L4 / L1 helpers (2026-12-04) ----------------------------------------------------------------------------
+// No "III"/"IV" exclusion here on purpose: the live config carries them, but these tests must prove the BUILT-IN rule
+// drops the grade, not a configured word.
+const NO_GRADE_EXCLUSION: TechGatePreferences = { titles: ["Software Engineer", "Engineer", "Analyst", "Intern"], keywords: ["Python"], excludedKeywords: [] };
+
+test("L2 grade 12-04: role-noun grade 3+/III+ drops as title_seniority", () => {
+  // Every live leak the recon listed, plus the roman spellings the regex claims to cover.
+  for (const title of ["Software Engineer 3, Billing Platform", "SDE3, GRC", "Software Development Engineer -3 (SDE-3)", "Machine Learning Engineer 4", "Data Analyst V (6347)", "Community Engineer (SWE3)", "Software Engineer III", "Data Scientist IV"]) {
+    // The verdict, to assert code and reason together.
+    const verdict = screenTechRole(title, null, NO_GRADE_EXCLUSION);
+    // Dropped by the seniority family's one code.
+    assert.equal(verdict.drop && verdict.code, "title_seniority", title);
+    // And the reason names the grade, so it was the grade rule and not the "director"-style word rule.
+    assert.match(verdict.drop ? verdict.reason : "", /senior grade/, title);
+  }
+});
+
+test("L2 grade 12-04 KEEPS II/2, E3/L3, 3D, 5G, V&V", () => {
+  // Fresher-reachable rungs, new-grad level names and numbers that are not grades.
+  for (const title of ["Software Engineer II", "SDE 2", "Software Engineer- 2- 4years", "Verification Engineer - V&V", "Graphics Engineer 3D", "5G Software Engineer", "Backend Engineer E3", "Software Engineer L3", "Software Engineer 3-5 years", "Software Engineer 3+"]) {
+    // The regex alone must not see a grade.
+    assert.equal(SENIOR_GRADE_TITLE.test(title), false, title);
+    // And the gate never drops it under the seniority code.
+    const verdict = screenTechRole(title, null, NO_GRADE_EXCLUSION);
+    // A drop for another reason would be fine; a title_seniority drop is the regression.
+    assert.notEqual(verdict.drop && verdict.code, "title_seniority", title);
+  }
+});
+
+test("L4: a level-word title naming a non-tech function drops as title_non_software, with or without a JD", () => {
+  // Each closes a path: no JD; a keyword (Python) in the JD head; a loose TECH_TITLE_SIGNAL word; the bare-generic rescue.
+  const cases: ReadonlyArray<readonly [string, string | null]> = [
+    // A blank JD: nothing else could judge it.
+    ["Marketing Intern", null],
+    // A configured keyword in the head would have matched before the level check.
+    ["Content Writing Intern", "Use Python scripts to schedule posts."],
+    // "development" is a TECH_TITLE_SIGNAL word and vouched for the level term.
+    ["Business Development Intern", null],
+    // "analyst" vouched the same way.
+    ["Business Analyst Intern", null],
+    // The bare-generic rescue: the suffix named no NON_TECH_FUNCTION word.
+    ["Intern - People Partner", null],
+    // Other level words count too.
+    ["Graduate Treasury Trainee", null],
+  ];
+  // Every case drops under the existing closed code.
+  for (const [title, body] of cases) {
+    // The verdict, to assert the code.
+    const verdict = screenTechRole(title, body, NO_GRADE_EXCLUSION);
+    // title_non_software, never a new code.
+    assert.equal(verdict.drop && verdict.code, "title_non_software", title);
+  }
+  // Guards: a software title in a non-tech domain, a data analyst intern, and a plain level word with a Python JD pass.
+  for (const [title, body] of [["Software Engineer Intern, Sales Platform", null], ["Software Engineer Intern - Sales Tools", null], ["Data Analyst Intern", null], ["Summer Intern", "You will build Python services."]] as const) {
+    // Not dropped at all.
+    assert.deepEqual(screenTechRole(title, body, NO_GRADE_EXCLUSION), { drop: false }, title);
+  }
+});
+
+test("L1 blankTitleLooksSoftware: software titles yes, the measured non-tech Workday titles no", () => {
+  // SOFTWARE_TITLE words and SOFTWARE_ROLE_SPELLINGS, including the existing blank-JD keep test's title.
+  for (const title of ["Site Reliability Specialist", "Java Backend Developer", "ML Engineer", "SW Engineer", "Kernel Engineer"]) {
+    // Looks like software on its own.
+    assert.equal(blankTitleLooksSoftware(title), true, title);
+  }
+  // Live Workday titles that passed blank and were dropped later by the matcher pre-gate.
+  for (const title of ["Remote Sales Representative 1", "Activation Marketer", "Apprentice Client Support", "Area Pricing Specialist", "Index Design Intern", "Polling Correspondent", "Analyst | Bangalore"]) {
+    // Not software: no waiver.
+    assert.equal(blankTitleLooksSoftware(title), false, title);
+  }
+});
+
+// --- review fixes 2026-12-04 ----------------------------------------------------------------------------------
+test("L4 review: a data/AI/research intern whose title names a domain is NOT dropped by tier (d)", () => {
+  // Fit roles the first tier (d) dropped: a tech qualifier (data, analytics, research, science, quant) now exempts them.
+  for (const title of ["Data Science Intern - Growth", "Data Science Intern, Marketing Analytics", "Data Analyst Intern, Growth", "Research Intern - Content Understanding", "Analytics Intern - Brand", "Data Analyst Intern - Audit Analytics", "Quant Research Intern - Tax", "Data Science Graduate - Growth", "Marketing Analytics Intern"]) {
+    // The verdict, to read its code.
+    const verdict = screenTechRole(title, null, NO_GRADE_EXCLUSION);
+    // Whatever else the gate decides, never the tier-(d) code.
+    assert.notEqual(verdict.drop && verdict.code, "title_non_software", title);
+  }
+  // The drops that must stay: "analyst" is not a tech qualifier, "analytics" is.
+  for (const title of ["Marketing Intern", "Business Development Intern", "Intern - People Partner", "Content Writing Intern", "Intern, Company Secretary", "Marketing Analyst Intern", "Financial Analyst Intern"]) {
+    // The verdict, to read its code.
+    const verdict = screenTechRole(title, null, NO_GRADE_EXCLUSION);
+    // Still the tier-(d) drop.
+    assert.equal(verdict.drop && verdict.code, "title_non_software", title);
+  }
+});
+
+test("L2 review: a Unicode-dash year span is not a grade, and VII/VIII are", () => {
+  // En dashes on both sides: a year span, so the seniority rule must not fire (other rules may still judge the title).
+  assert.equal(seniorityGradeDrop("Software Engineer – 3–5 years", null), null);
+  // Em dash and U+2010 hyphen spans too.
+  assert.equal(seniorityGradeDrop("Software Engineer — 3—5 years", null), null);
+  // Same, with the U+2010 hyphen.
+  assert.equal(seniorityGradeDrop("Software Engineer ‐ 3‐5 years", null), null);
+  // An en-dash separator before a real grade still drops.
+  assert.equal(seniorityGradeDrop("Software Engineer – 3", null)?.code, "title_seniority");
+  // The two roman grades added in review.
+  for (const title of ["Software Engineer VII", "Data Scientist VIII"]) {
+    // Dropped under the seniority code.
+    assert.equal(seniorityGradeDrop(title, null)?.code, "title_seniority", title);
+  }
+});
+
+test("L1 review: blankTitleLooksSoftware refuses AI-gig and non-tech titles that carry a bare ai/cloud word", () => {
+  // SOFTWARE_TITLE's bare ai|cloud matched these; they are not software.
+  for (const title of ["AI Tutor", "AI Trainer - Hindi", "Cloud Sales Intern", "AI Data Annotator", "ML Rater", "Cloud Marketing Intern"]) {
+    // No blank-JD waiver.
+    assert.equal(blankTitleLooksSoftware(title), false, title);
+  }
+  // A software-role spelling in a sales domain keeps the waiver: it names an engineering role.
+  assert.equal(blankTitleLooksSoftware("Software Engineer, Sales Platform"), true);
+  // A plain cloud/AI software title keeps it too.
+  assert.equal(blankTitleLooksSoftware("Cloud Developer Intern"), true);
+});
+
+// --- L1 impact sim 2026-12-04: the blank-JD waiver is biased to KEEP ----------------------------------------------
+// A blank row dropped at birth is never refetched, so a wrong drop is permanent; a leaked unfit row is dropped later.
+// These live titles were wrongly dropped by the software-only waiver ("Systems Engineering Associate" was APPLIED to).
+const BLANK_WAIVER_KEEP = ["Associate, SW Eng", "Data/ Java Engineer (AI/LLM Chatbot, Customer Service)", "LLMops Engineer", "QA Automation Engineer", "Playwright Automation Tester", "Analyst- Data Science", "Analyst I Data Engineering", "Analyst - Data Engineering 5A", "Linux Engineer", "Mobile Engineer - ElevenMusic", "Trainee Engineer", "Firmware Engineer II", "Cybersecurity Intern - Summer 2027", "Information Technology Development Program", "Technology Early Career Entry Program", "Customer Support Engineer (Technical Support- SQL, Java)", "Systems Engineering Associate", "Site Reliability Specialist", "SDET", "Quality Assurance"];
+// Non-tech, gig and recruiting titles that must still get no waiver.
+const BLANK_WAIVER_DROP = ["Remote Sales Representative 1", "Activation Marketer", "Apprentice Client Support", "Area Pricing Specialist", "Index Design Intern", "Polling Correspondent", "Desk Editor", "Technical Recruiter", "Talent Sourcer", "AI Tutor", "AI Trainer - Hindi", "Cloud Sales Intern", "Analyst | Bangalore"];
+
+test("L1 impact sim: blankTitleLooksSoftware KEEPS blank-JD tech-role titles", () => {
+  // Each one gets the waiver.
+  for (const title of BLANK_WAIVER_KEEP) {
+    // True: the row goes to Ready to tailor and jd-refetch can still judge it.
+    assert.equal(blankTitleLooksSoftware(title), true, title);
+  }
+});
+
+test("L1 impact sim: blankTitleLooksSoftware still refuses non-tech, gig and recruiting titles", () => {
+  // Each one is dropped at birth as tech_gate_unclassified.
+  for (const title of BLANK_WAIVER_DROP) {
+    // False: no tech-role signal, or a non-tech word beside one.
+    assert.equal(blankTitleLooksSoftware(title), false, title);
+  }
 });

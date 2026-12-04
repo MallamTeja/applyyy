@@ -601,7 +601,7 @@ test("T12: an ATS board row sharing company and title with an applied ATS job is
 
 // 2026-11-18: the same rows now go to passed_filters instead of discovered (Teja 21:46); the title rule still drops.
 
-test("no-description: a blank description with an UNCLASSIFIED title is born passed_filters, not dropped as tech_gate_unclassified", () => {
+test("no-description: a blank description with an UNCLASSIFIED software-looking title is born passed_filters, not dropped as tech_gate_unclassified", () => {
   // The live shape: a title matching nothing configured, no description.
   const planned = planScreenedApplications([{ jobId: "wd-u", row: { ...BASE_ROW, title: "Site Reliability Specialist", description_raw: null } }], [], BASE_CONTEXT, TECH_PREFS);
   // In the lane, with no reason: "matched nothing" on a title alone is missing data, not a verdict.
@@ -768,4 +768,31 @@ test("salary 11-24: under 5 LPA drops as salary_below_min, over 50 LPA as salary
   const open = planScreenedApplications([{ jobId: "sl-3", row: { ...BASE_ROW, title: "Software Engineer", salary_min: 60000, salary_max: 60000, salary_currency: "INR" } }], [], BASE_CONTEXT, { ...prefs, salaryBand: null });
   // Passed.
   assert.equal(open.inserts[0]!.status, "passed_filters");
+});
+
+// --- L1 / L4 (2026-12-04): the blank-JD waiver needs a software-looking title ------------------------------------
+// The waiver above stays for "Site Reliability Specialist". These pin the narrowing: measured 14 d, 76 blank-JD rows
+// with non-software titles passed on it and none was rescued by its JD. No exclusions here, so "sales" in the title
+// cannot drop the row by the exclusion path and hide whether the waiver held.
+const NO_EXCLUSION_PREFS: ScreenPreferences = { ...TECH_PREFS, excludedKeywords: [] };
+
+test("L1 no-description: a blank JD with a non-software unclassified title (Remote Sales Representative 1) is born dropped_filter as tech_gate_unclassified", () => {
+  // The live Workday title, no description.
+  const planned = planScreenedApplications([{ jobId: "wd-rs", row: { ...BASE_ROW, title: "Remote Sales Representative 1", description_raw: null } }], [], BASE_CONTEXT, NO_EXCLUSION_PREFS);
+  // Dropped with the gate's existing code, not waved into the lane.
+  assert.deepEqual(planned.inserts, [{ job_id: "wd-rs", status: "dropped_filter", drop_reason: "tech_gate_unclassified" }]);
+});
+
+test("L1 no-description: a blank JD 'Index Design Intern' is born dropped_filter as tech_gate_unclassified", () => {
+  // The live title; "design" is deliberately not a tier-(d) function, so only the narrowed waiver drops it.
+  const planned = planScreenedApplications([{ jobId: "wd-id", row: { ...BASE_ROW, title: "Index Design Intern", description_raw: null } }], [], BASE_CONTEXT, NO_EXCLUSION_PREFS);
+  // Dropped with the gate's existing code.
+  assert.deepEqual(planned.inserts, [{ job_id: "wd-id", status: "dropped_filter", drop_reason: "tech_gate_unclassified" }]);
+});
+
+test("L4: a blank-JD 'Marketing Intern' is born dropped_filter title_non_software", () => {
+  // A level word on a non-tech function, no description.
+  const planned = planScreenedApplications([{ jobId: "wd-mi", row: { ...BASE_ROW, title: "Marketing Intern", description_raw: null } }], [], BASE_CONTEXT, NO_EXCLUSION_PREFS);
+  // The title rule's own code, ahead of the unclassified path.
+  assert.deepEqual(planned.inserts, [{ job_id: "wd-mi", status: "dropped_filter", drop_reason: "title_non_software" }]);
 });

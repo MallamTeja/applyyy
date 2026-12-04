@@ -377,3 +377,103 @@ describe("screenRequiredExperience: 2026-11-18 keeps", () => {
     assert.deepEqual(screenRequiredExperience({ title: SWE, description: "We have been a leader in analytics for 10 years.", minExperienceYears: null }, 1), { drop: false });
   });
 });
+
+// L3 (2026-12-04): live phrasings the context gate missed (a requirement bullet that opens with the years and a
+// preposition, or a bracketed repeat "Five (5) years"), and "18 years of age" that it wrongly read as experience.
+describe("requiredExperienceYears: 2026-12-04 L3 leaks", () => {
+  it("'- 3+ years with SQL databases' is 3", () => {
+    // A dash bullet opening with the years: the bullet path, no work word in CONTEXT_AFTER.
+    assert.equal(requiredExperienceYears(SWE, "Requirements\n- 3+ years with SQL databases"), 3);
+  });
+  it("'5+ years as a backend or full-stack engineer' is 5", () => {
+    // "as a <role>" after the unit ties the years to work.
+    assert.equal(requiredExperienceYears(SWE, "• 5+ years as a backend or full-stack engineer"), 5);
+  });
+  it("'6+ years in enterprise technical support, DevOps' is 6", () => {
+    // "in enterprise" is not a listed CONTEXT_AFTER field; the bullet path reads it.
+    assert.equal(requiredExperienceYears(SWE, "6+ years in enterprise technical support, DevOps, or SRE roles"), 6);
+  });
+  it("'4+ years running production database infrastructure' is 4", () => {
+    // A work verb after the unit.
+    assert.equal(requiredExperienceYears(SWE, "4+ years running production database infrastructure at scale"), 4);
+  });
+  it("'Overall 10+ years of proven mastery' is 10", () => {
+    // "Overall" is the one lead word OPENS_SENTENCE allows besides a "Label:".
+    assert.equal(requiredExperienceYears(SWE, "Overall 10+ years of proven mastery in distributed systems"), 10);
+  });
+  it("'Five (5) years of ... engineering experience' is 5", () => {
+    // The bracketed repeat sat between number and unit, so YEARS never matched before PAREN_NUM.
+    assert.equal(requiredExperienceYears(SWE, "Five (5) years of software engineering experience"), 5);
+  });
+  it("'Minimum three (3) years of experience' is 3", () => {
+    // Word number then digit repeat.
+    assert.equal(requiredExperienceYears(SWE, "Minimum three (3) years of experience in a similar role"), 3);
+  });
+  it("'Minimum 18 years of age' is null", () => {
+    // An age bar: "minimum" passed CONTEXT_BEFORE and 18 < MAX_PLAUSIBLE_YEARS, so it read as 18 years.
+    assert.equal(requiredExperienceYears(SWE, "Minimum 18 years of age"), null);
+  });
+  it("a mid-line founder bio '15+ years in product management.' on an Intern posting is null", () => {
+    // Not the first statement of its line and not a bullet, so the bullet path refuses it.
+    assert.equal(requiredExperienceYears("Product Intern", "We are a seed-stage startup. Our founder brings 15+ years in product management."), null);
+  });
+  it("'10+ years as a Great Place to Work' is null", () => {
+    // Opens the line with "as", but PROSE_AFTER names it as company prose.
+    assert.equal(requiredExperienceYears(SWE, "10+ years as a Great Place to Work certified company."), null);
+  });
+  it("'Three years ago, we pivoted' is null", () => {
+    // Company history at the start of a line.
+    assert.equal(requiredExperienceYears(SWE, "Three years ago, we pivoted to AI-first products."), null);
+  });
+});
+
+// L3 review (2026-12-04): the first bullet path read company prose and programme lengths as hard minimums. Each of
+// these returned a number on that version; a wrong drop costs a real fresher job, so they must stay null.
+describe("requiredExperienceYears: 2026-12-04 L3 bullet-path keeps", () => {
+  it("'10 years in business and growing' is null", () => {
+    // "in business" names no role, field or experience qualifier.
+    assert.equal(requiredExperienceYears(SWE, "10 years in business and growing"), null);
+  });
+  it("'15+ years at the forefront of AI' is null", () => {
+    // Bare "at" no longer opens the bullet path.
+    assert.equal(requiredExperienceYears(SWE, "15+ years at the forefront of AI"), null);
+  });
+  it("'5 years of growth' is null", () => {
+    // Bare "of" needs a work noun after it.
+    assert.equal(requiredExperienceYears(SWE, "5 years of growth"), null);
+  });
+  it("'3 years with a leading bank' is null", () => {
+    // "leading" counts as a work verb only directly after the unit, not inside the noun window.
+    assert.equal(requiredExperienceYears(SWE, "3 years with a leading bank"), null);
+  });
+  it("'Duration: 2 years with rotations across teams' is null", () => {
+    // "Duration:" is not a requirement label, so the line does not open a requirement.
+    assert.equal(requiredExperienceYears(SWE, "Duration: 2 years with rotations across teams"), null);
+  });
+  it("'Program length: 2 years in our graduate scheme' is null", () => {
+    // A programme length behind a free label.
+    assert.equal(requiredExperienceYears(SWE, "Program length: 2 years in our graduate scheme"), null);
+  });
+  it("'Must be 21 years old' is null", () => {
+    // An age bar (AGE_AFTER).
+    assert.equal(requiredExperienceYears(SWE, "Must be 21 years old"), null);
+  });
+  it("'18 years or older' is null", () => {
+    // An age bar at the start of a line, where the bullet path looks.
+    assert.equal(requiredExperienceYears(SWE, "18 years or older"), null);
+  });
+});
+
+// OPENS_SENTENCE gate (review, 2026-12-04): the founder-bio case above never reached it ("product management" is
+// no BULLET_NOUN), so removing the gate turned nothing red. These two carry a BULLET_NOUN and only the
+// opens-the-statement check keeps them null.
+describe("requiredExperienceYears: 2026-12-04 L3 bullet path needs the years to open the statement", () => {
+  it("'Our founder brings 15+ years as a backend engineer.' is null", () => {
+    // "as a backend engineer" passes WORK_PREP_AFTER; the words before the number are a bio, not a label.
+    assert.equal(requiredExperienceYears(SWE, "Our founder brings 15+ years as a backend engineer."), null);
+  });
+  it("'- Our founder has 15+ years with SQL databases' is null", () => {
+    // A dash bullet, but the years do not open it.
+    assert.equal(requiredExperienceYears(SWE, "- Our founder has 15+ years with SQL databases"), null);
+  });
+});

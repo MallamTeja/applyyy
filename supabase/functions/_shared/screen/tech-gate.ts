@@ -298,6 +298,22 @@ const NAMED_INSTITUTE = /\b(IIT|IIIT|NIT|BITS|IIM|IISc)\b/;
 // hyphenated, so the space may be a hyphen.
 const SENIORITY_TITLE = /\b(avp|svp|evp|vp|vice[ -]president|intermediate|director|head of)\b(?!['’]s)/i;
 
+// Rule 1b, SENIOR GRADE NUMBER (L2, 2026-12-04). A grade 3+ (or III+) straight after a role noun is a senior rung:
+// "Software Engineer 3", "SDE3", "SDE-3", "Machine Learning Engineer 4", "Data Analyst V", "(SWE3)" all reached the
+// lane, because the configured exclusions "III"/"IV" are plain words and never matched a digit or a glued "SDE3".
+// Teja is a fresher (experience ceiling 1 y), so grade 2/II stays: "Software Engineer II" and "SDE 2" are kept.
+// The grade must touch the role noun (one optional dash between), so "5G Software Engineer" and a stray number later
+// in the title never match. No `\b` between the noun and the grade, so the glued "sde3"/"swe3" match too.
+// "\b" after the grade rejects "3D" and "V&V"'s first V is refused by the `[&+]` lookahead, as is "3+".
+// The lookahead also rejects a year span ("Engineer 3-5 years", "Engineer 3 to 5", "Engineer- 2- 4years"). Every dash
+// ATS pages emit counts (hyphen, en, em, U+2010), in the separator and the span: "Software Engineer – 3–5 years" is a
+// year span, not grade 3 (review 2026-12-04).
+// L/E-prefixed levels ("Software Engineer L3", "Backend Engineer E3") are new-grad rungs at Google/Meta: the letter
+// sits between the noun and the digit, so they never match.
+// Exported so matcher/seniority.ts (another owner) can import it later instead of keeping its own copy.
+// ponytail: a closed role-noun list; a grade after another noun ("Consultant 3") is not caught. Extend from live rows.
+export const SENIOR_GRADE_TITLE = /\b(?:engineer|developer|sde|swe|analyst|scientist|programmer)\s*[-–—‐]?\s*(viii|vii|vi|v|iv|iii|[3-9])\b(?![&+]|\s*(?:months?|to\b|[-–—‐]\s*\d|years?|yrs?))/i;
+
 // The same grades, as a description states them. Only the bank-grade family and Director: "Intermediate"
 // and "Head of" are not grade NAMES a JD files a role under.
 // "vice[ -]president": the hyphenated spelling is the same grade (2026-11-23), so it must not slip past.
@@ -331,6 +347,10 @@ export function seniorityGradeDrop(title: string, description: string | null): {
   const grade = SENIORITY_TITLE.exec(collapseWhitespace(title))?.[1];
   // A grade word in the title.
   if (grade !== undefined) return { code: "title_seniority", reason: `"${title}" carries the seniority word "${grade}"` };
+  // A senior grade number on a role noun (L2): the same rule family, so the same code.
+  const rung = SENIOR_GRADE_TITLE.exec(collapseWhitespace(title))?.[1];
+  // Named with the grade, so a wrong drop is diagnosable.
+  if (rung !== undefined) return { code: "title_seniority", reason: `"${title}" carries the senior grade "${rung}"` };
   // An explicit grade line anywhere in the description (text, not markup: callers pass stripped text).
   const line = description === null ? null : GRADE_LINE.exec(description);
   // Named with the line, so a wrong drop is diagnosable.
@@ -367,6 +387,67 @@ const GENERIC_ENGINEER_TITLE = /\b(graduate|trainee|engineer|engineering|intern)
 // for GE's role summary (the phrase sits near char 330) and short enough to stop before most company
 // boilerplate, but a company blurb inside it can still trip the rule on a generic title (accepted, 2026-11-07).
 const FUNCTION_HEAD_LIMIT = 500;
+// (d) A LEVEL WORD ON A NON-TECH FUNCTION (L4, 2026-12-04). "Marketing Intern", "Intern - People Partner", "Graduate
+// Treasury Analyst" say both what the job is and that it is entry-level, and the job is not software. Before this tier
+// they leaked four ways: a blank JD (unclassified waved through), a configured keyword in the JD head (matched before
+// the level check), TECH_TITLE_SIGNAL's loose words vouching ("development", "analyst", "research"), and the
+// bare-generic rescue ("Intern - People Partner": the suffix named no function NON_TECH_FUNCTION knows).
+// The level words are LEVEL_ONLY_TERMS, one vocabulary; a configured space may be a hyphen ("entry-level").
+const LEVEL_WORD_TITLE = new RegExp(`\\b(?:${[...LEVEL_ONLY_TERMS].map((term) => term.replace(/ /g, "[ -]")).join("|")})\\b`, "i");
+// The functions NON_TECH_FUNCTION lacks, read together with it. "design" is NOT here: whether a design intern is in
+// scope is an open question for Teja. "Business analyst" is here and "data analyst" is not: a data analyst works in
+// SQL/Python, a business analyst writes requirements. Word-bounded; "copywrit" takes any ending (copywriter/-ing).
+const LEVEL_NON_TECH_FUNCTION = /\b(people (?:partner|operations|team)|content|writing|writer|copywrit\w*|social media|brand|branding|communications|public relations|growth|treasury|audit|tax|taxation|editorial|market research|business analyst)\b/i;
+// A TECH QUALIFIER keeps a title out of tier (d): "Growth Engineering Intern", "Data Science Intern - Growth",
+// "Analytics Intern - Brand", "Quant Research Intern - Tax" are tech work in that domain, and the rest of the gate
+// judges them as before (review 2026-12-04: tier (d) runs before configured titles/keywords, so nothing rescued them).
+// "analytics" counts and "analyst" does not: "Marketing Analytics Intern" is kept (a data role), while "Marketing
+// Analyst Intern", "Financial Analyst Intern" and "Business Analyst Intern" still drop.
+// ponytail: so "Sales Engineering Intern" is not caught here; the configured exclusions and the matcher still see it.
+const TECH_QUALIFIER_WORD = /\b(engineer|engineers|engineering|developer|programmer|data|analytics|research|researcher|science|scientist|quant|quantitative|machine learning|ml|ai)\b/i;
+
+// AI-data gig titles: tutoring, training, annotating or rating models is not software engineering. Closed list,
+// read by blankTitleLooksSoftware below.
+const GIG_WORK = /\b(tutors?|trainers?|annotat\w*|raters?)\b/i;
+// The tech-role words the blank-JD waiver accepts beyond SOFTWARE_TITLE (impact sim 2026-12-04). "cyber\w*" so
+// "Cybersecurity" counts; "trainee", "early career" and "development program" are tech graduate-scheme spellings seen live.
+// "sdet" and "quality assurance" (sim v3, 2026-12-04): live SDET rows and a bare "Quality Assurance" title are test
+// engineering, the same family as "qa"/"tester", and got no waiver without them.
+const BLANK_TECH_ROLE_SIGNAL = /\b(engineer\w*|eng|developer|programmer|tester|testing|qa|sdet|quality assurance|automation|sw|java|llm\w*|data|technology|information technology|cyber\w*|security|firmware|linux|mobile|trainee|early career|development program)\b/i;
+// "IT" as a role word, CASE-SENSITIVE: lower-case "it" is the pronoun.
+const IT_ACRONYM = /\bIT\b/;
+// An engineering role word overrides the non-tech checks: "Customer Support Engineer" names a support domain.
+const BLANK_ENGINEER_ROLE = /\b(engineer\w*|developer|programmer|tester)\b/i;
+// Non-tech job words NON_TECH_FUNCTION and LEVEL_NON_TECH_FUNCTION do not hold, seen on live blank-JD rows.
+const BLANK_NON_TECH_JOB = /\b(recruit\w*|sourcer|correspondent|editor|pricing|sales)\b/i;
+
+// L1 (2026-12-04): may a BLANK/THIN-JD title that matched nothing configured still go to Ready to tailor?
+// Teja 2026-11-18 21:46 IST: "no jd jobs also need to be in ready to tailor". Measured 14 d: 76 blank-JD Workday rows
+// passed on that waiver and none was rescued by its JD once jd-refetch fetched it; the 13 that reached `scored` all had
+// plain software titles. So the waiver was first narrowed to titles that look like software on their own: the SOFTWARE_TITLE
+// words plus the SOFTWARE_ROLE_SPELLINGS. Not TECH_TITLE_SIGNAL: it is broad on purpose and let 19 of the 43 measured
+// non-tech titles ("Analyst | Bangalore") through. Exported for screen-batch.ts, which owns the blank-JD decision.
+// BIASED TO KEEP (impact sim 2026-12-04, 19,902 live rows, 30 d): the software-only version dropped blank-JD fit
+// titles, one Teja APPLIED to ("Systems Engineering Associate"). The costs are not symmetric: a blank row dropped at
+// birth is never refetched, so a wrong drop is permanent, while a leaked unfit row is dropped later by the matcher
+// pre-gate once jd-refetch fills its JD. So the waiver holds for any TECH-ROLE signal (BLANK_TECH_ROLE_SIGNAL below,
+// plus SOFTWARE_TITLE and SOFTWARE_ROLE_SPELLINGS) unless the title also names a non-tech function or gig work.
+// An engineering role word wins over a non-tech word ("Customer Support Engineer (Technical Support- SQL, Java)").
+// ACCEPTED: hardware engineers (ASIC, VLSI, mechanical) now get the waiver too; jd-refetch + the matcher drop them.
+// Bare ai|cloud|ml words alone do not save "AI Tutor", "AI Trainer - Hindi" or "Cloud Sales Intern": the gig/sales
+// words refuse them (review 2026-12-04).
+export function blankTitleLooksSoftware(title: string): boolean {
+  // Normalised like every match in this file.
+  const text = collapseWhitespace(title);
+  // Any tech-role signal at all; without one the title is not evidence of a fit role.
+  const signal = SOFTWARE_TITLE.test(text) || SOFTWARE_ROLE_SPELLINGS.some((pattern) => pattern.test(text)) || BLANK_TECH_ROLE_SIGNAL.test(text) || IT_ACRONYM.test(text);
+  // No signal: the waiver does not apply.
+  if (!signal) return false;
+  // An engineering role word is enough, whatever domain the title names.
+  if (BLANK_ENGINEER_ROLE.test(text)) return true;
+  // Otherwise kept unless a non-tech function, a level-tier function, gig work or another non-tech job word appears.
+  return !NON_TECH_FUNCTION.test(text) && !LEVEL_NON_TECH_FUNCTION.test(text) && !GIG_WORK.test(text) && !BLANK_NON_TECH_JOB.test(text);
+}
 
 // The first title rule a posting trips, or undefined. Pure, so each rule is testable on its own.
 function titleRuleDrop(title: string, descriptionRaw: string | null): TechGateVerdict | undefined {
@@ -390,6 +471,12 @@ function titleRuleDrop(title: string, descriptionRaw: string | null): TechGateVe
   const fn = NON_SOFTWARE_FUNCTION.exec(text)?.[1];
   // A manufacturing / quality / field-service title with no software word.
   if (fn !== undefined) return { drop: true, code: "title_non_software", reason: `"${title}" is not a software role ("${fn}")` };
+  // Rule 3 (d): an entry-level title naming a non-tech function, unless it also names an engineering role.
+  const level = LEVEL_WORD_TITLE.exec(text)?.[0];
+  // The function, from the shared list first, then the level-tier extras.
+  const levelFn = level === undefined || TECH_QUALIFIER_WORD.test(text) ? undefined : (NON_TECH_FUNCTION.exec(text) ?? LEVEL_NON_TECH_FUNCTION.exec(text))?.[1];
+  // Dropped under the existing closed code, naming both words so a wrong drop is diagnosable.
+  if (levelFn !== undefined) return { drop: true, code: "title_non_software", reason: `"${title}" is an entry-level role ("${level}") in a non-software function ("${levelFn}")` };
   // Rule 3 (c): a generic engineering title is judged by the head of its description.
   if (GENERIC_ENGINEER_TITLE.test(text)) {
     // The role summary only.
