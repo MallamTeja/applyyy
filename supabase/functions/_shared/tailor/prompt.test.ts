@@ -666,6 +666,28 @@ test("every bullet the schema accepts must list its master sources, and the bull
   assert.match(policy, /Every number and every technology name in the text must appear in those sources; keep every number of the `ref` bullet/);
 });
 
+// S43 (2026-11-24): "own words for this job" alone left adaptation undefined. Eval over 22 rows (eval-s43.ts): Gemini
+// copied 268 of 296 bullets word for word, and even the Claude re-tailor added a JD word to 12 of 279. This pins the
+// operational definition the model now receives, so a later edit cannot quietly fall back to the vague sentence.
+test("S43: the adapt rule tells the model HOW to fit a bullet to the job, and the self-check holds it to that", () => {
+  // The policy the model receives, built from the shared fixture like every test above.
+  const policy = buildTailorPrompt({ master: MASTER, masterVersion: PINNED_VERSION, jobDescription: REQ_JD, jobTitle: "Backend Intern", company: "Acme" }).systemInstruction;
+  // Step 1: lead with the proof of a requirement (reordering changes no fact, so it is always honest).
+  assert.match(policy, /ADAPT RULE[^\n]*: for each bullet, \(1\) open with the fact that proves one of the job's requirements;/);
+  // Step 2: the posting's term for a thing the sources already state; the "when its sources state" guard is the honesty part.
+  assert.match(policy, /\(2\) when its sources state a technology or skill the posting asks for, name it with the posting's term;/);
+  // Step 3: cut what proves nothing for this job (the one-page budget goes to relevant facts).
+  assert.match(policy, /\(3\) cut the clauses that prove nothing the job asks for\./);
+  // The copy ban, mirroring the summary rule's, with the one honest exception.
+  assert.match(policy, /A bullet copied word for word from its master text is a miss unless that text already opens with a job requirement\./);
+  // Grounding restated inside the rule, so adaptation never reads as licence to add.
+  assert.match(policy, /Change wording, never facts: new words come only from the cited sources, the master's skill names and plain connectives\./);
+  // The self-check line that makes the model review its own bullets against the rule.
+  assert.match(policy, /\n {2}7\. Every bullet opens with or names a job requirement its sources prove, unless its master text already does\./);
+  // Order: the rule sits after the bullet rule it defines and before the self-check that reviews it.
+  assert.ok(policy.indexOf("BULLET RULE") < policy.indexOf("ADAPT RULE") && policy.indexOf("ADAPT RULE") < policy.indexOf("SELF-CHECK"));
+});
+
 test("role_title is offered only from the allow-list, and only beside the experience the allow-list names", () => {
   // The fixture's job renamed to the allow-listed id.
   const aczen = { ...MASTER, experience: MASTER.experience.map((node, i) => (i === 0 ? { ...node, id: "exp_aczen" } : node)) };

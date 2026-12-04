@@ -425,6 +425,17 @@ const TAILOR_POLICY = [
   "KEEP RULE: never remove a job-posting keyword that the master bullet already contains. Rewording may",
   // Continued: rewording keeps its freedom to reorder, so the rule costs no flexibility; the example is the live case.
   "  reorder or rephrase around it, but the keyword stays (master 'AI orchestration pipelines' keeps 'AI').",
+  // THE ADAPT RULE (S43, 2026-11-24). "Own words for this job" never said WHAT to change, and the eval (eval-s43.ts, 22
+  // rows) found 268 of 296 Gemini bullets copied word for word and a JD word added to 12 of 279 even by Claude. These three
+  // steps are the operational meaning, each honest by construction: reorder (no new fact), rename only what the sources
+  // already state, cut (removes, never adds). The summary rule's copy ban is mirrored, with the one honest exception.
+  "ADAPT RULE (what \"for this job\" means): for each bullet, (1) open with the fact that proves one of the job's requirements;",
+  // Continued: step 2, the posting's vocabulary, gated on the sources so it can never claim a skill the master lacks.
+  "  (2) when its sources state a technology or skill the posting asks for, name it with the posting's term; (3) cut the clauses that prove nothing the job asks for.",
+  // Continued: the copy ban, so an identical bullet is a deliberate choice, not the default.
+  "  A bullet copied word for word from its master text is a miss unless that text already opens with a job requirement.",
+  // Continued: the grounding, restated here so adaptation is never read as licence to add (the auditor flags untraced words).
+  "  Change wording, never facts: new words come only from the cited sources, the master's skill names and plain connectives.",
   // Section separator.
   "",
   // THE SUMMARY RULE (Teja 2026-11-18: "per-JD summary"; plan §5 P2). Live: 85% of summaries were a master summary or
@@ -477,6 +488,8 @@ const TAILOR_POLICY = [
   "  5. Each experience with role_title options has one of them in role_title; no other experience has role_title.",
   // The honesty step.
   "  6. No requirement is claimed without master evidence.",
+  // The adapt rule's check (S43): makes the model look at each bullet against the job before answering.
+  "  7. Every bullet opens with or names a job requirement its sources prove, unless its master text already does.",
 ]
   // Joined once at module load, so the value is fixed for the process lifetime.
   .join("\n");
