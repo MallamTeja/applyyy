@@ -8,6 +8,14 @@
 // WHERE THIS SITS:
 // Processes queue items sitting at status 'deduped' (the legal source state for the
 // screener according to status_transition_guard.sql).
+//
+// STATUS (H2, 2026-12-04): idle since 2026-10-24 because no fallback has fired, but NOT dead.
+// With the normalizer it is still the only drain for the `discovered` path. Producers that
+// insert at `discovered`: scout-web's browser button (scout-web/core.ts:276) and the
+// screen-context-unavailable fallbacks (scout-ats/index.ts:1031-1034,
+// worker/src/cli/scout.ts:507-509, worker/src/scout/remote-run.ts:547-562).
+// Driven by .github/workflows/prescreen-drain.yml. Do not delete while those producers insert
+// at `discovered`.
 
 // Database client creation helper. Checks the caller first, then signs in under RLS policy (W15).
 import { createAuthorizedAppUserClient } from "../_shared/db/client.ts";

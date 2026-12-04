@@ -2,6 +2,13 @@
 # Why: since eb56d28e the scout skips a robots.txt 429 uncounted and never sends the jobs POST, so
 # only this probe can say whether Cloudflare blocks runner IPs for the POST too (egress decision).
 # Compare its log with the same script run locally from Teja's home IP, within minutes of each other.
+#
+# STATUS (2026-12-04): KEEP. It is the measuring tool for the open self-hosted-runner decision:
+# GitHub-hosted runners get HTTP 429 on the first Workday request of every scout run, on all hosts.
+# The 2026-11-21 run's "jobs 200" were soft-200 HTML (server: AmazonS3), so that baseline is
+# unreliable. 8a99dbe6 added a JSON shape check (scripts/workday-egress-probe.mjs, json_ok :110-116);
+# re-dispatch and read json_ok before deciding. See docs/ops/2026-11-05-self-hosted-runner.md.
+# Proposed follow-up (NOT done): a `runner` choice input (ubuntu-latest|self-hosted) for an A/B.
 name: workday-egress-probe
 
 # Manual only: no schedule, so it never adds load on its own and only runs when someone wants an answer.

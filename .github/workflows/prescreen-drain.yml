@@ -8,6 +8,20 @@
 # app-user secrets live only in this repo's Actions secrets.
 # The screener DROPS rows (dropped_filter) and drops are one-way, so every abort below
 # fails CLOSED: any response we cannot read exactly stops the run rather than paging on.
+#
+# STATUS (measured 2026-12-04): idle by design, NOT dead. Do not delete it.
+# Producers that still insert at `discovered` (never screened at insert time):
+#   - scout-web's browser button: supabase/functions/scout-web/core.ts:276.
+#   - the screen-context-unavailable fallbacks: supabase/functions/scout-ats/index.ts:1031-1034,
+#     worker/src/cli/scout.ts:507-509, worker/src/scout/remote-run.ts:547-562
+#     (these fallbacks never fired in 335 runs).
+# This workflow (normalizer -> screener) is the ONLY drain for those rows. It is dispatch-only,
+# so run it whenever this is non-zero:
+#   select count(*) from applications where status in ('discovered','deduped')
+# It stops at passed_filters, which matches the 2026-11-18 rule: scouted rows stop at
+# Ready to tailor. Last run 2026-10-24 drained 2536 rows.
+# Proposed follow-up (needs Teja's approval, NOT done): auto-trigger after each scout + daily,
+# guarded so a zero count exits without signing in.
 name: applyy pre-screen drain
 
 # Manual trigger ONLY, same ruling as pregate-sweep (Teja 2026-10-09): a run that drops

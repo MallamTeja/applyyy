@@ -8,6 +8,10 @@
 # are printed as failed= with the matcher's reasons, and do not block CLEAN: a failed row is
 # terminal, so a retry pass cannot change it. On 2026-11-04 the log said nothing while 358
 # rows failed, which is why every page now states the count.
+#
+# STATUS (measured 2026-12-04): idle by design, NOT dead. Run it after any bulk move into
+# passed_filters (why: docs/screener/2026-11-06-bulk-revive-needs-pregate-sweep.md).
+# Last run 2026-11-07 ended CLEAN.
 name: applyy pre-gate sweep
 
 # Manual trigger ONLY. Teja ruled no scheduler for this (2026-10-09): a sweep that drops
