@@ -88,10 +88,10 @@ test("W33 + 2026-11-05: the ingest run searches with both queries, lifecycle fir
 });
 
 test("2026-11-05: the board search names every job board and the alert phrases", () => {
-  // The second query.
+  // The third query (second until S38/P5 2026-12-04 put the updates search ahead of it).
   const { script } = loadScript({ ...CONFIGURED });
   // Boards and alerts.
-  const query = script.applyySearchQueries_()[1];
+  const query = script.applyySearchQueries_()[2];
   // Same window, label and tab exclusions as the lifecycle search.
   assert.match(query, /^newer_than:2d -label:applyy-ingested -category:social -category:forums {/);
   // Every board the intake reads as a board is searched by sender.
@@ -112,10 +112,10 @@ test("2026-11-05: the sender lists match the parser's lists BOTH ways", () => {
 test("2026-11-05: no query is longer than the 563 characters proven to work live", () => {
   // Gmail documents no query-length limit; the W33 lifecycle query (563 chars) is what ran live, so it is the ceiling.
   const { script } = loadScript({ ...CONFIGURED });
-  // Two queries, both measured.
+  // Three queries, all measured.
   const queries = script.applyySearchQueries_();
-  // Exactly the two searches.
-  assert.equal(queries.length, 2);
+  // Exactly three searches (S38/P5 2026-12-04 split the updates phrases into their own, because the lifecycle query sits at the ceiling).
+  assert.equal(queries.length, 3);
   // Each one fits; a growing list must split into another search, never one long query.
   for (const q of queries) assert.ok(q.length <= 563, `query is ${q.length} chars: ${q}`);
 });
@@ -173,6 +173,43 @@ test("2026-11-05: a thread both searches find is sent once, and the run cap cove
   ctx.APPLYY_MAX_THREADS = 10;
   // Every distinct thread, lifecycle ones first.
   assert.deepEqual([...ctx.applyySearchAll_()].map((t) => t.getId()), ["t1", "t2", "t3"]);
-  // The first search had the whole cap, the second only what the first left.
-  assert.deepEqual(maxes, [10, 8]);
+  // The first search had the whole cap; each later one only what the earlier ones left (the updates search, 2026-12-04, finds only t1/t2 again).
+  assert.deepEqual(maxes, [10, 8, 8]);
+});
+
+test("S38/P5 2026-12-04: the updates query names each status phrase, skips sent mail, and no noisy bare word", () => {
+  // The second of the three queries.
+  const { script } = loadScript({ ...CONFIGURED });
+  // Employer-domain status mail.
+  const query = script.applyySearchQueries_()[1];
+  // Same window, label and tab exclusions as the other searches, then its own -in:sent.
+  assert.match(query, /^newer_than:2d -label:applyy-ingested -category:social -category:forums -in:sent {/);
+  // Every measured phrase, quoted, so Gmail matches it as a phrase and not as loose words.
+  for (const phrase of ["not moving forward", "move forward with other", "not selected", "application update", "application status", "candidacy update", "job application", "thank you for your interest", "thanks for applying"]) assert.ok(query.includes(`"${phrase}"`), `query misses "${phrase}"`);
+  // Board-marketing words stay out as bare terms; a quoted phrase containing one is fine.
+  for (const word of ["unfortunately", "position", "role"]) assert.ok(!new RegExp(`(^|[ {])${word}([ }]|$)`).test(query), `query has bare ${word}`);
+});
+
+test("S38/P5 2026-12-04: searches run lifecycle, then updates, then boards, under one shared cap", () => {
+  // The script, with Gmail answered per query below.
+  const { script } = loadScript({ ...CONFIGURED });
+  // Typed handle on the context, so the stub and the cap can be replaced.
+  const ctx = script as unknown as { GmailApp: { search: (q: string, start: number, max: number) => { getId: () => string }[] }; APPLYY_MAX_THREADS: number; applyySearchAll_: () => { getId: () => string }[] };
+  // Which search ran, in order, and the room each was given.
+  const order: string[] = [];
+  const maxes: number[] = [];
+  // Each search is told apart by a term only it carries.
+  const kind = (q: string) => (q.includes("from:greenhouse.io") ? "lifecycle" : q.includes("-in:sent") ? "updates" : q.includes("from:linkedin.com") ? "boards" : "unknown");
+  // Lifecycle finds a/b, updates finds b/c/d, boards finds e/f/g.
+  const hits: Record<string, string[]> = { lifecycle: ["a", "b"], updates: ["b", "c", "d"], boards: ["e", "f", "g"] };
+  // Records the call and answers at most `max` threads, as Gmail does.
+  ctx.GmailApp.search = (q, _start, max) => (order.push(kind(q)), maxes.push(max), (hits[kind(q)] ?? []).slice(0, max).map((id) => ({ getId: () => id })));
+  // A cap of 5: boards gets only the 1 slot lifecycle + updates left.
+  ctx.APPLYY_MAX_THREADS = 5;
+  // Lifecycle first, then the new updates threads, then whatever boards fit.
+  assert.deepEqual([...ctx.applyySearchAll_()].map((t) => t.getId()), ["a", "b", "c", "d", "e"]);
+  // The order is the priority under the cap.
+  assert.deepEqual(order, ["lifecycle", "updates", "boards"]);
+  // Each later search gets only the room left.
+  assert.deepEqual(maxes, [5, 3, 1]);
 });

@@ -131,24 +131,73 @@ var APPLYY_ALERT_PHRASES = [
 ];
 
 /**
+ * Status-update and rejection wording from employers' OWN domains (S38/P5, 2026-12-04). Measured on
+ * the live mailbox over 30 days: mail like Honeywell's "Your recent job application for Intern
+ * Bachelors AI" or "Regarding your … Application for …" came from no ATS sender and carried no
+ * APPLYY_JOB_PHRASES wording, so it was never fetched. These are the lowest-noise phrases that
+ * catch it (about +4-6 threads per 30 days). A phrase list, not a sender list: parser.ts has no
+ * twin of it, so there is no parity test to keep. Kept in its OWN query because the lifecycle
+ * query is already at the 563-char ceiling.
+ * NOT ADDED ON PURPOSE: bare "unfortunately", "position", "role", "candidacy", "opportunity" —
+ * job-board marketing uses them constantly, so each would flood the run with noise.
+ */
+var APPLYY_UPDATE_PHRASES = [
+  // Rejection wording that names no "other candidates" (the Q1 phrase misses it).
+  '"not moving forward"',
+  // The "we have decided to move forward with other applicants" rejection.
+  '"move forward with other"',
+  // "You have not been selected" rejections.
+  '"not selected"',
+  // Generic status mail subjects ("Application update", "An update on your application").
+  '"application update"',
+  // "Your application status has changed" notices from employer portals.
+  '"application status"',
+  // "Candidacy update" subjects; bare "candidacy" is left out as board noise.
+  '"candidacy update"',
+  // Honeywell's "Your recent job application for …" subject, the measured miss.
+  '"job application"',
+  // HackerRank, Pylon and EA rejections open with this line (live DB evidence, P5 addendum).
+  '"thank you for your interest"',
+  // EA's receipt wording, which Q1's "thank you for applying" does not match (P5 addendum).
+  '"thanks for applying"'
+];
+
+/**
  * The parts every search shares: the window, minus already-sent mail, minus the Social and Forums
  * tabs (never job mail). Each search then ANDs one `{a b c}` OR-group onto these.
+ * `extra` (optional, S38/P5 2026-12-04) adds terms for one search only, so the existing queries
+ * stay byte-identical to what already runs live.
  */
-function applyyQueryOf_(anyOf) {
+function applyyQueryOf_(anyOf, extra) {
+  // The shared terms, plus this search's own extras when it has any.
+  var terms = [APPLYY_SEARCH_WINDOW, '-label:' + APPLYY_LABEL, '-category:social', '-category:forums'].concat(extra || []);
   // Gmail's `{a b c}` is OR; the outer terms are ANDed with it.
-  return [APPLYY_SEARCH_WINDOW, '-label:' + APPLYY_LABEL, '-category:social', '-category:forums', '{' + anyOf.join(' ') + '}'].join(' ');
+  return terms.concat(['{' + anyOf.join(' ') + '}']).join(' ');
 }
 
 /**
- * The Gmail queries every run uses, in order (2026-11-05: two, not one). Gmail documents no query
+ * The updates query (S38/P5, 2026-12-04): employer-domain status mail, by APPLYY_UPDATE_PHRASES.
+ * WHY `-in:sent`: Teja's own replies quote these phrases and pulled his sent mail into the results.
+ * On a thread search it is safe: a thread with any received message still matches, and decide.ts
+ * ignores owner-sent messages anyway.
+ */
+function applyyUpdatesQuery_() {
+  // The shared parts, minus sent mail, AND an update phrase.
+  return applyyQueryOf_(APPLYY_UPDATE_PHRASES, ['-in:sent']);
+}
+
+/**
+ * The Gmail queries every run uses, in order (2026-11-05: two, not one; 2026-12-04 S38/P5: three,
+ * the updates query added second). Gmail documents no query
  * length limit, so the board search is a SECOND query instead of a longer first one: the W33 query
  * (563 chars) is the longest proven to work live, and the test holds each query to that length.
  */
 function applyySearchQueries_() {
   // `from:x` per domain; Gmail matches subdomains such as jobalerts-noreply@linkedin.com.
   var from = function (domain) { return 'from:' + domain; };
-  // Lifecycle mail first (the W33 query, unchanged), then boards and alerts.
-  return [applyySearchQuery_(), applyyQueryOf_(APPLYY_JOB_BOARD_SENDERS.map(from).concat(APPLYY_ALERT_PHRASES))];
+  // Lifecycle mail first (the W33 query, unchanged), then employer-domain updates (S38/P5,
+  // 2026-12-04: more valuable than alerts under the shared 200-thread cap), then boards and alerts.
+  return [applyySearchQuery_(), applyyUpdatesQuery_(), applyyQueryOf_(APPLYY_JOB_BOARD_SENDERS.map(from).concat(APPLYY_ALERT_PHRASES))];
 }
 
 /**
