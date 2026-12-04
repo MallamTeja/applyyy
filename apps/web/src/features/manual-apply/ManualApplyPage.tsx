@@ -20,6 +20,9 @@
  * that cannot see each other's moves. Those queues, with each row's cause and receipt, stay on System health.
  * ONE CLICK (2026-11-21, Teja 14:45): "I applied" is MarkAppliedButton, which writes on the click (no confirm);
  * only "Failed / skip" still goes through RecoveryMoves' inline confirm. Same write path (useRecoveryMoves).
+ * CAPTURE ON APPLIED (2026-12-04): a card with unsaved open questions turns that click into an inline "Save the
+ * answers you gave on the form?" panel, because the per-question Save was never pressed and the bank stopped
+ * growing; with none it is still one click (botCantApply.ts pressApplied / finishApplied hold the rule).
  *
  * LEFT YOUR QUEUE (2026-11-07): below the cards, a collapsed audit list of approved jobs that left the queue
  * without being applied (leftQueue.ts reads it, LeftQueueSection.tsx draws it). Its one move, Re-open
@@ -27,7 +30,7 @@
  * never cards (no card status is in it), so each row still has one lock owner on this page. */
 
 // State for the read, the per-field copy feedback and the resume download.
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 // Type only: the status union, for the move filter.
 import type { ApplicationStatus } from '../../data/contract';
 // The component return type, as elsewhere.
@@ -54,7 +57,7 @@ import { ResumePreview } from '../resume-preview/ResumePreview';
 // The page's reads.
 import { loadManualApply } from './manualApplyData';
 // Why the bot cannot apply, and the open questions the card offers inputs for (pure, unit tested).
-import { botCantApplyReasons, isBanked, openQuestionToBankQuestion, openQuestions, savedLine } from './botCantApply';
+import { botCantApplyReasons, captureTargets, captureWaiting, finishApplied, isBanked, openQuestionToBankQuestion, openQuestions, pressApplied, savedLine } from './botCantApply';
 // Type only: one open question.
 import type { OpenQuestion } from './botCantApply';
 // The Answer bank's own read and browser save: no agent key, so the trigger stamps the answer as Teja's (attested).
@@ -265,9 +268,13 @@ export interface KitResolve {
    confirm). Same look, name and meaning line as the RecoveryMoves button it replaces, so the card reads the same.
    Still safe without a confirm: the write is useRecoveryMoves.move (a ref lock drops a double click) and
    advance_application_status carries the row's updated_at, so a row that changed meanwhile is refused (PT409). */
-export function MarkAppliedButton(props: { readonly row: ManualApplyRow; readonly resolve: KitResolve }): ReactElement {
+/* `onPress` since 2026-12-04: the card decides what a press does (pressApplied), so open questions can open the
+   capture panel first; with none it still calls resolve.onMove('applied') on the click. */
+/* `wait` (2026-12-04 review): a reason the press must wait (the answer bank still loading), shown in the note and
+   keeping the button off, so a click during the load never skips the capture panel silently. */
+export function MarkAppliedButton(props: { readonly row: ManualApplyRow; readonly resolve: KitResolve; readonly onPress: () => void; readonly wait: string | null }): ReactElement {
   // Destructured for readability.
-  const { row, resolve } = props;
+  const { row, resolve, onPress, wait } = props;
   // A held edge (HELD_HUMAN_EDGES) keeps the button off with its reason, as RecoveryMoves does.
   const held = heldReason(row.status, 'applied');
   // The id the button's description points at; distinct from RecoveryMoves' `${confirmId}:${to}` ids.
@@ -276,11 +283,11 @@ export function MarkAppliedButton(props: { readonly row: ManualApplyRow; readonl
     /* The recovery move layout, so it lines up with Failed / skip below it. */
     <div className="recovery__move">
       {/* type=button: never a form submit. */}
-      <button type="button" className="health-recovery-button" disabled={held !== null || resolve.locked} aria-label={`${manualActionVerb('applied')}: ${row.label}`} aria-describedby={noteId} onClick={() => resolve.onMove('applied')}>
+      <button type="button" className="health-recovery-button" disabled={held !== null || wait !== null || resolve.locked} aria-label={`${manualActionVerb('applied')}: ${row.label}`} aria-describedby={noteId} onClick={onPress}>
         {manualActionVerb('applied')}
       </button>
-      {/* The held reason if any, else what the move means. */}
-      <span id={noteId} className={held !== null ? 'recovery__held' : 'recovery__why'}>{held ?? manualActionMeaning('applied')}</span>
+      {/* The held reason if any, else why it waits, else what the move means. */}
+      <span id={noteId} className={held !== null || wait !== null ? 'recovery__held' : 'recovery__why'}>{held ?? wait ?? manualActionMeaning('applied')}</span>
     </div>
   );
 }
@@ -361,22 +368,114 @@ export interface CardAnswers {
   readonly onSaved: () => void;
 }
 
+/* A question's label with "(optional)" on an optional one, so Teja knows a blank there is fine (review 2026-12-04). */
+const questionLabel = (q: OpenQuestion): string => (q.required ? q.label : `${q.label} (optional)`);
+
+/* One question's input: a select over the form's options, a textarea for essays, else a text box. One component
+   for the question list and the "I applied" panel, so both draw (and store) an answer the same way. */
+function AnswerInput(props: { readonly id: string; readonly question: OpenQuestion; readonly value: string; readonly onDraft: (key: string, value: string) => void }): ReactElement {
+  // Destructured for readability.
+  const { id, question: q, value, onDraft } = props;
+  // A select when the form's options were read.
+  if (q.input === 'select') {
+    return (
+      /* The form's options verbatim: the worker types the stored text exactly. */
+      <select id={id} value={value} onChange={(e) => onDraft(q.key, e.target.value)}>
+        {/* The empty choice, so nothing is pre-picked for Teja. */}
+        <option value="">Pick one</option>
+        {/* One option per form option. */}
+        {q.options.map((o) => <option key={o} value={o}>{o}</option>)}
+      </select>
+    );
+  }
+  // Long answers (essays).
+  if (q.input === 'textarea') return <textarea id={id} rows={3} value={value} onChange={(e) => onDraft(q.key, e.target.value)} />;
+  // Everything else is typed.
+  return <input id={id} type="text" value={value} onChange={(e) => onDraft(q.key, e.target.value)} />;
+}
+
+/* "Save the answers you gave on the form?" (2026-12-04): drawn in place of "I applied" after a press on a card
+   with unsaved open questions. Inline, never a native dialog. Pure view: KitCard owns the drafts and the two
+   actions (finishApplied), so this renders statically in the test exactly as the page draws it. */
+export function AppliedCapturePanel(props: {
+  // The card's row id, for unique input ids.
+  readonly rowId: string;
+  // The questions to save (captureTargets).
+  readonly targets: readonly OpenQuestion[];
+  // What Teja typed so far, by key: prefilled from the question list.
+  readonly drafts: Readonly<Record<string, string>>;
+  // One draft setter, shared with the question list.
+  readonly onDraft: (key: string, value: string) => void;
+  // A save or move is out: both buttons off so nothing is sent twice.
+  readonly busy: boolean;
+  // Labels whose save did not land on the last try.
+  readonly failed: readonly string[];
+  // The store's first error text on the last try, or null.
+  readonly error: string | null;
+  // "Save answers and mark applied".
+  readonly onSave: () => void;
+  // "Mark applied without saving".
+  readonly onSkip: () => void;
+}): ReactElement {
+  // Destructured for readability.
+  const { rowId, targets, drafts, onDraft, busy, failed, error, onSave, onSkip } = props;
+  // The heading, focused when the panel opens: it replaced the button that had focus, which would leave focus lost.
+  const headingRef = useRef<HTMLHeadingElement>(null);
+  // On mount only: the panel opens once per press.
+  useEffect(() => {
+    // Moves screen-reader and keyboard users to the question they are now asked.
+    headingRef.current?.focus();
+  }, []);
+  return (
+    /* The question-list block's look, so the panel reads as part of the card. role=group names it for screen readers. */
+    <div className="kit-card__questions" role="group" aria-label="Save your answers before marking applied">
+      {/* The ask, in Teja's words from the brief. */}
+      {/* tabIndex -1: focusable by script without joining the tab order. */}
+      <h3 className="kit-card__questions-title" ref={headingRef} tabIndex={-1}>Save the answers you gave on the form?</h3>
+      {/* Why it is asked, so the extra step is not a mystery. */}
+      <p className="panel__note">Saved answers go to your answer bank, so the bot fills these next time. Empty ones are skipped.</p>
+      {/* One item per question, required first (openQuestions' order). */}
+      <ol className="kit-card__question-list">
+        {targets.map((q) => {
+          // Distinct from the question list's ids, so each <label> names its own control.
+          const inputId = `kit-cap-${rowId}-${q.key}`;
+          return (
+            /* Keyed by the planner key: one question per key on a form. */
+            <li key={q.key} className="kit-card__question">
+              {/* The form's own words, as text. */}
+              <label className="kit-field__label" htmlFor={inputId}>{questionLabel(q)}</label>
+              {/* Prefilled with anything already typed above. */}
+              <AnswerInput id={inputId} question={q} value={drafts[q.key] ?? ''} onDraft={onDraft} />
+            </li>
+          );
+        })}
+      </ol>
+      {/* Which saves failed, one string so it reads as one sentence; the skip button below is the way on. */}
+      {failed.length > 0 ? <p className="panel__note" role="alert">{`Not saved: ${failed.join('; ')} (${error ?? 'Save failed.'}). Try again, or mark applied without saving them.`}</p> : null}
+      {/* The two ways out; type=button so neither can submit anything. */}
+      <div className="kit-card__actions">
+        {/* Saves each typed answer, then marks applied when all landed. */}
+        <button type="button" className="health-recovery-button" disabled={busy} onClick={onSave}>Save answers and mark applied</button>
+        {/* The old one-click behaviour. */}
+        <button type="button" className="kit-resume__button" disabled={busy} onClick={onSkip}>Mark applied without saving</button>
+      </div>
+    </div>
+  );
+}
+
 /* The kit's open questions, answerable in place (Teja, 2026-11-07: "I will answer those questions ... and add
    those answers to the answer bank, so the answer bank grows"). Only a question a saved answer can clear gets an
    input; a never-fill label or a checkbox says to answer it on the form (orchestrator ruling, 23:31). */
-function OpenQuestions(props: { readonly rowId: string; readonly questions: readonly OpenQuestion[]; readonly answers: CardAnswers | undefined }): ReactElement {
-  // Destructured for readability.
-  const { rowId, questions, answers } = props;
-  // Per-key drafts; nothing is written until Save.
-  const [drafts, setDrafts] = useState<Readonly<Record<string, string>>>({});
+/* Drafts arrive from the card since 2026-12-04, so what Teja typed here is prefilled in the "I applied" panel. */
+function OpenQuestions(props: { readonly rowId: string; readonly questions: readonly OpenQuestion[]; readonly answers: CardAnswers | undefined; readonly drafts: Readonly<Record<string, string>>; readonly onDraft: (key: string, value: string) => void; readonly locked: boolean }): ReactElement {
+  // Destructured for readability; nothing is written until Save. locked: the "I applied" panel is saving.
+  const { rowId, questions, answers, drafts, onDraft: draft, locked } = props;
   // Per-key outcome line of the last Save (or why nothing was saved).
   const [said, setSaid] = useState<Readonly<Record<string, string>>>({});
   // The key mid-save, so a double click cannot send two writes.
   const [saving, setSaving] = useState<string | null>(null);
   // The bank, only when it loaded: every input and Save depends on it.
   const bank = answers?.bank ?? null;
-  // One draft setter for all three input kinds.
-  const draft = (key: string, value: string): void => setDrafts((d) => ({ ...d, [key]: value }));
   /* The ONLY write in this component, reached only from a Save click. */
   const save = async (question: OpenQuestion): Promise<void> => {
     // Trimmed: the worker types the stored text exactly.
@@ -419,7 +518,7 @@ function OpenQuestions(props: { readonly rowId: string; readonly questions: read
             /* Keyed by the planner key: one question per key on a form. */
             <li key={q.key} className="kit-card__question">
               {/* The form's own words, as text; a <label> only when there is a control for it to name. */}
-              {editable ? <label className="kit-field__label" htmlFor={inputId}>{q.label}</label> : <span className="kit-field__label">{q.label}</span>}
+              {editable ? <label className="kit-field__label" htmlFor={inputId}>{questionLabel(q)}</label> : <span className="kit-field__label">{questionLabel(q)}</span>}
               {!q.answerable ? (
                 /* The planner never fills this label: an input here would be a dead control. */
                 <span className="kit-field__hint">The bot never fills this one; answer it on the form.</span>
@@ -429,23 +528,10 @@ function OpenQuestions(props: { readonly rowId: string; readonly questions: read
               ) : (
                 /* The input and its Save. */
                 <span className="kit-card__answer">
-                  {q.input === 'select' ? (
-                    /* The form's options verbatim: the worker types the stored text exactly. */
-                    <select id={inputId} value={value} onChange={(e) => draft(q.key, e.target.value)}>
-                      {/* The empty choice, so nothing is pre-picked for Teja. */}
-                      <option value="">Pick one</option>
-                      {/* One option per form option. */}
-                      {q.options.map((o) => <option key={o} value={o}>{o}</option>)}
-                    </select>
-                  ) : q.input === 'textarea' ? (
-                    /* Long answers (essays). */
-                    <textarea id={inputId} rows={3} value={value} onChange={(e) => draft(q.key, e.target.value)} />
-                  ) : (
-                    /* Everything else is typed. */
-                    <input id={inputId} type="text" value={value} onChange={(e) => draft(q.key, e.target.value)} />
-                  )}
-                  {/* type=button: it can never submit anything; disabled while a save on this card is out. */}
-                  <button type="button" className="kit-resume__button" disabled={saving !== null} onClick={() => void save(q)}>Save answer</button>
+                  {/* The question's input, shared with the "I applied" panel. */}
+                  <AnswerInput id={inputId} question={q} value={value} onDraft={draft} />
+                  {/* type=button: it can never submit anything; disabled while a save on this card (or the panel's) is out. */}
+                  <button type="button" className="kit-resume__button" disabled={saving !== null || locked} onClick={() => void save(q)}>Save answer</button>
                 </span>
               )}
               {/* The last Save's outcome for this question; role=status so it is announced. */}
@@ -458,7 +544,8 @@ function OpenQuestions(props: { readonly rowId: string; readonly questions: read
   );
 }
 
-/* One job's card. Pure: everything arrives as props, so a static render tests exactly what is shown.
+/* One job's card. Its data arrives as props, so a static render tests exactly what is shown; its only state is
+   UI state (the answer drafts and the "I applied" panel, 2026-12-04), which starts empty and closed.
    `resolve` is required, so a card can never be drawn with its resolve buttons silently missing. */
 /* `answers` is optional only so a card can be drawn without the bank; then its questions say "Reading your
    answer bank" and offer no Save, never a Save that skips the bank read. */
@@ -469,6 +556,52 @@ export function KitCard(props: { readonly row: ManualApplyRow; readonly kit: Kit
   const reasons = botCantApplyReasons(row, kit);
   // The open questions the card lists (empty unless the kit is readable).
   const questions = openQuestions(kit);
+  // Per-key drafts, shared by the question list and the "I applied" panel so a typed answer is never retyped.
+  const [drafts, setDrafts] = useState<Readonly<Record<string, string>>>({});
+  // One draft setter for every input on the card.
+  const draft = (key: string, value: string): void => setDrafts((d) => ({ ...d, [key]: value }));
+  // Whether "I applied" opened the capture panel.
+  const [capturing, setCapturing] = useState(false);
+  // A capture save is out: the panel's buttons are off.
+  const [captureBusy, setCaptureBusy] = useState(false);
+  // Labels whose capture save failed on the last try, and the store's first error text.
+  const [captureFailed, setCaptureFailed] = useState<{ readonly labels: readonly string[]; readonly error: string | null }>({ labels: [], error: null });
+  // In-flight guard: state updates are async, so a fast double click could start two runs before `captureBusy` lands
+  // (the useRecoveryMoves ref-lock practice, RecoveryQueue.tsx).
+  const finishing = useRef(false);
+  // Why "I applied" waits, if it does: the bank is still loading and a question would be asked once it lands.
+  const wait = captureWaiting(questions, answers?.bank ?? null, answers?.error ?? null) ? 'Reading your answer bank…' : null;
+  // What the panel would save: answerable, unbanked; none while the bank is unread (saves would be refused).
+  const targets = captureTargets(questions, answers?.bank ?? null);
+  // The applied move itself, the one write path (useRecoveryMoves through resolve).
+  const markApplied = (): void => resolve.onMove('applied');
+  // "I applied": one click with nothing to capture, else the panel opens and nothing is written yet.
+  const pressAppliedButton = (): void => {
+    // The pure rule decides; it marks on its own when there is nothing to capture.
+    if (pressApplied(targets, markApplied) === 'capture') setCapturing(true);
+  };
+  // The panel's two actions; the save path re-reads the bank when some saves landed and some did not.
+  const finish = async (choice: 'save' | 'skip'): Promise<void> => {
+    // A run is already out: drop this press.
+    if (finishing.current) return;
+    // Taken synchronously, before any await.
+    finishing.current = true;
+    // Locks both buttons and the per-question Saves.
+    setCaptureBusy(true);
+    // try/finally so the guard and the buttons always release.
+    try {
+      // The browser save (no agent key, so the trigger stamps it attested), a bank re-read after any landed save,
+      // then the mark when all landed.
+      const result = await finishApplied(choice, targets, drafts, saveBankAnswer, markApplied, () => answers?.onSaved());
+      // Shown in the panel; empty clears an earlier failure.
+      setCaptureFailed({ labels: result.failed, error: result.error });
+    } finally {
+      // Released either way.
+      finishing.current = false;
+      // Re-enabled either way.
+      setCaptureBusy(false);
+    }
+  };
   // This card's resolve moves; empty at applying.
   const moves = kitResolveMoves(row.status);
   // The kit's form URL first (it is the page the kit was read from), else the job's apply URL; both via safeHref.
@@ -513,7 +646,17 @@ export function KitCard(props: { readonly row: ManualApplyRow; readonly kit: Kit
               where, so "applied" is checked before it is clicked. */}
           {MANUAL_ACTION_STATUSES.includes(row.status) ? <p className="panel__note">Not sure it went through? Its cause and any receipt email are on <Link to="/health">System health</Link>.</p> : null}
           {/* "I applied" is ONE click, no confirm (Teja 2026-11-21 14:45: "dont build this sick stuff"). */}
-          {moves.includes('applied') ? <MarkAppliedButton row={row} resolve={resolve} /> : null}
+          {/* With unsaved open questions the press opens the capture panel in its place (2026-12-04); with none it
+              still writes on the click. */}
+          {moves.includes('applied') ? (
+            capturing && targets.length > 0 ? (
+              /* Inline, never a native dialog; locked while any move on this row is out. */
+              <AppliedCapturePanel rowId={row.id} targets={targets} drafts={drafts} onDraft={draft} busy={captureBusy || resolve.locked} failed={captureFailed.labels} error={captureFailed.error} onSave={() => void finish('save')} onSkip={() => void finish('skip')} />
+            ) : (
+              /* The one-click button; the press rule lives in pressApplied. */
+              <MarkAppliedButton row={row} resolve={resolve} onPress={pressAppliedButton} wait={wait} />
+            )
+          ) : null}
           {/* The other resolve (Failed / skip) keeps the shared confirm: it gives the job up. No lease: only applying
               has one, and applying gets no buttons. */}
           <RecoveryMoves confirmId={`kit:${row.status}:${row.id}`} status={row.status} row={row} moves={moves.filter((to) => to !== 'applied')} verb={manualActionVerb} meaning={manualActionMeaning} locked={resolve.locked} frozen={resolve.frozen} lease={null} onMove={resolve.onMove} />
@@ -551,7 +694,7 @@ export function KitCard(props: { readonly row: ManualApplyRow; readonly kit: Kit
             </ul>
           ) : null}
           {/* The open questions with their inputs, before the full field list. */}
-          {questions.length > 0 ? <OpenQuestions rowId={row.id} questions={questions} answers={answers} /> : null}
+          {questions.length > 0 ? <OpenQuestions rowId={row.id} questions={questions} answers={answers} drafts={drafts} onDraft={draft} locked={captureBusy} /> : null}
           {/* The fields, in the order the form asks them. */}
           <ol className="kit-card__fields">
             {/* Keyed by position, which IS the form order. */}

@@ -6,12 +6,17 @@
  * kit's skip code, the job's Workday signal, and the kit's open required fields. Nothing recorded means
  * no reason, and the card prints "—": a guessed reason would send Teja to fix the wrong thing (§6).
  *
- * THE QUESTIONS come from the kit's FIELDS (required, no answer), never from parsing its warning strings,
+ * THE QUESTIONS come from the kit's FIELDS (no answer; required first, optional too since 2026-12-04, but an
+ * optional one only when a saved answer would fill it), never from parsing its warning strings,
  * which are free text that also carries walls, drift and resume notes. Whether a question gets an input
  * is asked of the worker's REAL planner (savedAnswerWouldClear, the Answer bank page's own check): the
  * planner never fills consent/certify/birth/pay-history labels or any checkbox, and an input whose
  * answer the bot never uses would be a dead control (orchestrator ruling, 2026-11-07 23:31). The save
  * key is the planner's questionKey, so an answer saved here is exactly the one the next kit fills.
+ *
+ * "I APPLIED" CAPTURES (2026-12-04): captureTargets / pressApplied / finishApplied are the card's "I applied" logic,
+ * pure so it is tested without a DOM: with unsaved open questions the press opens an inline panel that saves
+ * his answers before the mark; with none it stays one click.
  *
  * Pure: tested in test/manualApplyBotCantApply.test.ts without a DOM. */
 
@@ -62,17 +67,23 @@ const PARK_WORDS: Readonly<Record<BlockReason, string>> = {
 // The real park reasons, for the shape check on the untrusted column value.
 const PARK_KEYS: ReadonlySet<string> = new Set(Object.keys(PARK_WORDS));
 
-/** True for a kit field that is still Teja's to answer: required, no answer, and not the resume upload
- * (a file field takes the downloaded resume; it is not a question). The KitFieldRow "missing" rule, minus files. */
+/** True for a kit field that is still Teja's to answer: no answer, and not the resume upload (a file field
+ * takes the downloaded resume; it is not a question). OPTIONAL fields count since 2026-12-04: his answers to
+ * them grow the bank too (Teja's 2026-11-07 ruling), so the next form that asks them is filled. */
 function isOpen(field: KitField): boolean {
-  // Required and unanswered, as the card's red rows mark it; files left out.
-  return field.required && (field.source === 'unanswered' || field.value === null) && field.inputType !== 'file';
+  // Unanswered, required or not; files left out.
+  return (field.source === 'unanswered' || field.value === null) && field.inputType !== 'file';
 }
 
-/** The open questions of a kit; none for any other kit state. */
+/** The open questions of a kit, required ones first (they stop the submit), each group in form order; none for
+ * any other kit state. */
 function openFields(kit: KitState): readonly KitField[] {
   // Only a real kit has fields.
-  return kit.kind === 'kit' ? kit.kit.fields.filter(isOpen) : [];
+  if (kit.kind !== 'kit') return [];
+  // The open fields, in form order.
+  const open = kit.kit.fields.filter(isOpen);
+  // Required first: a stable split keeps form order inside each group.
+  return [...open.filter((f) => f.required), ...open.filter((f) => !f.required)];
 }
 
 /** The reasons the bot cannot apply to this row, in the order Teja acts on them; empty when none is recorded. */
@@ -87,8 +98,8 @@ export function botCantApplyReasons(row: Pick<ManualApplyRow, 'status' | 'blockR
   if (kit.kind === 'skipped' && kit.code === 'robots_refused') reasons.add(ROBOTS);
   // W29: the kit worker found no form URL on the job, so the bot has nothing to open either.
   if (kit.kind === 'skipped' && kit.code === 'no_apply_url') reasons.add('the job has no form link');
-  // The open questions, counted from the kit's fields.
-  const open = openFields(kit).length;
+  // The open REQUIRED questions, counted from the kit's fields: an optional gap never stops the bot.
+  const open = openFields(kit).filter((f) => f.required).length;
   // The park reason, only while parked (the column may outlive the park) and only a real enum value.
   const park = row.status === 'blocked_needs_human' && typeof row.blockReason === 'string' && PARK_KEYS.has(row.blockReason) ? (row.blockReason as BlockReason) : null;
   // Folded: a Workday job's account wall is the Workday line; listed questions are the count below.
@@ -109,6 +120,8 @@ export interface OpenQuestion {
   readonly answerable: boolean;
   // Which input the card draws.
   readonly input: CardInput;
+  // Whether the form requires it: an optional one is labelled "optional", so Teja knows a blank is fine.
+  readonly required: boolean;
   // The answer_bank type the save writes.
   readonly answerType: AnswerType;
   // The form's options; empty when none were read.
@@ -132,9 +145,12 @@ const PLANNER_KIND: Readonly<Record<Exclude<KitInputType, 'file'>, UnansweredFie
   other: 'text',
 };
 
-/** The kit's open questions, in form order, each with whether the card offers an input. */
+/** The kit's open questions, required first, each with whether the card offers an input. An optional question
+ * the planner never fills (consent, declaration, checkbox) is dropped: nothing requires it and a saved answer
+ * would never be used, so listing it is noise. A required one stays, with its "answer it on the form" line. */
 export function openQuestions(kit: KitState): readonly OpenQuestion[] {
-  return openFields(kit).map((field) => {
+  // Built per field, then filtered on the planner's verdict for the optional ones.
+  const all = openFields(kit).map((field) => {
     // isOpen dropped files, so the cast only narrows what the filter already proved.
     const kind = PLANNER_KIND[field.inputType as Exclude<KitInputType, 'file'>];
     // The key the planner looks this label up by.
@@ -146,8 +162,108 @@ export function openQuestions(kit: KitState): readonly OpenQuestion[] {
     // Asked of the real planner: would an attested answer under this key fill it?
     const answerable = savedAnswerWouldClear({ question_key: key, question_text: field.label, field_kind: kind });
     // The card's question.
-    return { key, label: field.label, answerable, input, answerType, options };
+    return { key, label: field.label, answerable, input, answerType, options, required: field.required };
   });
+  // Required always; optional only when a saved answer would fill it.
+  return all.filter((q) => q.required || q.answerable);
+}
+
+/** True for a question "I applied" may capture: answerable and not a textarea. An essay or cover-letter answer
+ * saved under its label key would be pasted into every later form that asks the same words, for another company
+ * (review, 2026-12-04); those stay on the per-question Save, where saving one is a deliberate act. */
+function capturable(q: OpenQuestion): boolean {
+  // Answerable by the planner, and short.
+  return q.answerable && q.input !== 'textarea';
+}
+
+/** The questions "I applied" asks Teja to save before it marks the row: capturable, not yet banked (an unattested
+ * row does not count as banked, so it is still asked). A bank that did not load gives none, because saveBankAnswer
+ * refuses every write after a failed read; captureWaiting covers the still-loading case. */
+export function captureTargets(questions: readonly OpenQuestion[], bank: readonly BankQuestion[] | null): readonly OpenQuestion[] {
+  // No bank, no saves.
+  if (bank === null) return [];
+  // Capturable and not in the bank yet (isBanked is the Answer bank page's attested rule).
+  return questions.filter((q) => capturable(q) && !isBanked(bank, q));
+}
+
+/** True while "I applied" must wait: the bank is still loading (no rows, no error) and a capturable question is
+ * open. Without it a click during the load would mark applied with no capture, silently (review, 2026-12-04).
+ * A FAILED read does not wait: saving is off then, the card's alert says so, and one click stays. */
+export function captureWaiting(questions: readonly OpenQuestion[], bank: readonly BankQuestion[] | null, error: string | null): boolean {
+  // Loading, and something would be asked once it lands.
+  return bank === null && error === null && questions.some(capturable);
+}
+
+/** The "I applied" press (2026-12-04). Open questions open the capture panel, so his typed answers reach the bank
+ * (98 applied moves since 11-07, 2 with a bank write: the per-question Save was never pressed). None: marked on
+ * the click, as Teja's one-click ruling (2026-11-21 14:45) says. */
+export function pressApplied(targets: readonly OpenQuestion[], mark: () => void): 'capture' | 'marked' {
+  // Something to capture: no write yet, the panel asks first.
+  if (targets.length > 0) return 'capture';
+  // Nothing to capture: one click.
+  mark();
+  // Said, so the caller does not open the panel.
+  return 'marked';
+}
+
+/* The bank write the panel uses: saveBankAnswer's shape, injected so the test drives it with a fake. */
+type SaveAnswer = (question: BankQuestion, value: string) => Promise<{ readonly ok: boolean; readonly error?: string }>;
+
+/** The panel's two actions. 'skip' marks applied with no bank write (the old behaviour). 'save' saves each
+ * non-empty answer (trimmed: the worker types the stored text exactly; a blank is never stored as ""), re-reads
+ * the bank when any landed (so a landed one leaves the panel), then marks applied ONLY when every save landed.
+ * On a failure the row is not marked: marking re-reads the page and the card (with the failure notice) would
+ * vanish; the panel names the failed labels, with the store's first error, and keeps "Mark applied without saving". */
+export async function finishApplied(
+  // Which button was pressed.
+  choice: 'save' | 'skip',
+  // The panel's questions.
+  targets: readonly OpenQuestion[],
+  // What Teja typed, by planner key.
+  drafts: Readonly<Record<string, string>>,
+  // saveBankAnswer in the page, a fake in the test.
+  save: SaveAnswer,
+  // The card's applied move.
+  mark: () => void,
+  // The page's bank re-read, after any landed save.
+  reread: () => void,
+): Promise<{ readonly saved: number; readonly failed: readonly string[]; readonly error: string | null }> {
+  // Skip: no bank write at all.
+  if (choice === 'skip') {
+    // The old one-click move.
+    mark();
+    // Nothing saved, nothing failed.
+    return { saved: 0, failed: [], error: null };
+  }
+  // Landed saves, counted so the caller can re-read the bank.
+  let saved = 0;
+  // Labels whose save did not land, for the panel's alert.
+  const failed: string[] = [];
+  // The store's first failure text, shown in the alert so Teja knows what broke (a blocked read, a sync error).
+  let error: string | null = null;
+  /* Sequential only for simplicity: order does not matter. Each landed remote save calls dispatch-apply once, so
+     N answers make N calls; apply-kit.yml's concurrency group (applyy-apply-kit) keeps 1 running + 1 pending, so
+     the extra cost is ~0 minutes. Batching them needs a change in answerBankStore.ts: a follow-up, not this file. */
+  for (const q of targets) {
+    // Trimmed draft; '' when untouched.
+    const value = (drafts[q.key] ?? '').trim();
+    // Empty: skipped, never saved as "".
+    if (value === '') continue;
+    // The store reports failure as data; a throw (a broken client) is treated the same, never lost.
+    const res: { readonly ok: boolean; readonly error?: string } = await save(openQuestionToBankQuestion(q), value).catch((err: unknown) => ({ ok: false, error: String(err) }));
+    // Counted on success.
+    if (res.ok) saved += 1;
+    // On failure: named for the alert.
+    else failed.push(q.label);
+    // The first failure's words kept; later ones usually repeat it.
+    if (!res.ok && error === null) error = res.error ?? 'Save failed.';
+  }
+  // Any landed: re-read, so the bank and the panel show what is stored.
+  if (saved > 0) reread();
+  // Marked only when nothing failed, so the failure stays on screen.
+  if (failed.length === 0) mark();
+  // Both counts and the first error back to the panel.
+  return { saved, failed, error };
 }
 
 /** True when the loaded bank already holds the answer the worker will use for this question. */

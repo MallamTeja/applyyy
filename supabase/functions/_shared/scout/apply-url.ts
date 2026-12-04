@@ -21,6 +21,9 @@
 // whole defence: `https://greenhouse.io@evil.com/jobs/1` CONTAINS the string "greenhouse.io"
 // while its actual host is evil.com, because everything before the `@` is userinfo. Only a
 // parser knows that; `includes()` does not.
+//
+// `verified` IS NOT PERSISTED: job-link-intake stores only the chosen url and the reason, so
+// widening the trusted list changes which body link wins over the pasted URL, and the stored reason.
 
 // The public hosts an application can legitimately be submitted through.
 //
@@ -32,7 +35,7 @@
 //
 // Apexes only. Subdomains are accepted by the suffix rule below, so adding every known
 // board subdomain would be noise that goes stale.
-export const ATS_APPLY_APEXES: readonly string[] = [
+const HOST_SCOPED_APPLY_APEXES: readonly string[] = [
   "greenhouse.io",
   "lever.co",
   "ashbyhq.com",
@@ -42,6 +45,68 @@ export const ATS_APPLY_APEXES: readonly string[] = [
   "myworkdayjobs.com",
   "workday.com",
 ];
+
+// S37 (2026-12-04): PATH-SCOPED apexes. Trusted only for a URL whose path is not "/".
+//
+// WHY THE PATH RULE: on these platforms the bare tenant root (acme.keka.com/) is the
+// employer's HR-app LOGIN, not a posting, so a body link to it must not replace the pasted
+// URL as the apply target. A posting always sits below the root (/careers/..., /jobs/...).
+// The original seven above stay host-only: no change to their behaviour.
+export const PATH_SCOPED_APPLY_APEXES: readonly string[] = [
+  // S37 (2026-12-04): pasted links on the hosted ATS platforms below fell back to the
+  // permalink with verified=false (live: GoKwik, approved, on gokwik.keka.com), because
+  // only the seven above were listed. Each one is a hosted application platform whose
+  // posting pages live on the apex or on a per-employer tenant subdomain of it.
+  // Keka HR (Indian HRMS): postings at <tenant>.keka.com/careers.
+  "keka.com",
+  // iCIMS: postings at careers-<tenant>.icims.com/jobs.
+  "icims.com",
+  // BambooHR: postings at <tenant>.bamboohr.com/careers.
+  "bamboohr.com",
+  // Jobvite: postings at jobs.jobvite.com/<tenant>.
+  "jobvite.com",
+  // Recruitee: postings at <tenant>.recruitee.com/o/<slug>.
+  "recruitee.com",
+  // Breezy HR: postings at <tenant>.breezy.hr/p/<id>.
+  "breezy.hr",
+  // Teamtailor: postings at <tenant>.teamtailor.com/jobs.
+  "teamtailor.com",
+  // Personio, scoped to its jobs hosts (<tenant>.jobs.personio.de|.com) AND, like every
+  // apex here, to a non-root path. Bare <tenant>.personio.de|.com is the HR app's login,
+  // which no path rule could tell from a posting, so those hosts are not listed at all.
+  "jobs.personio.de",
+  "jobs.personio.com",
+  // Freshteam (Freshworks): postings at <tenant>.freshteam.com/jobs.
+  "freshteam.com",
+  // Zoho Recruit: careers at <tenant>.zohorecruit.com, and .in for the India data centre.
+  "zohorecruit.com",
+  "zohorecruit.in",
+  // Darwinbox (Indian HRMS): candidate careers at <tenant>.darwinbox.in/ms/candidate.
+  // darwinbox.com is left out: it is the marketing site, with no evidence of posting tenants.
+  "darwinbox.in",
+  // Oracle Taleo: postings at <tenant>.taleo.net/careersection.
+  "taleo.net",
+  // SAP SuccessFactors: career sites at career<N>.successfactors.com|.eu/career?company=.
+  "successfactors.com",
+  "successfactors.eu",
+  // oraclecloud.com is deliberately NOT listed. Oracle Recruiting Cloud postings do live
+  // there, but so does arbitrary customer content (object storage, APEX apps), and this
+  // check is host-only, so it cannot scope to a careers path. Trusting it would let any
+  // Oracle Cloud tenant's page read as an apply link.
+];
+
+// Every host an application can be sent through: the host-only seven plus the S37 apexes.
+// One list, so isTrustedApplyHost answers the HOST question for both; the path rule for the
+// S37 ones is applied in parseTrustedUrl, the only place a whole URL is in hand.
+export const ATS_APPLY_APEXES: readonly string[] = [...HOST_SCOPED_APPLY_APEXES, ...PATH_SCOPED_APPLY_APEXES];
+
+// Is this host on an S37 path-scoped apex? Same exact-or-dot-suffix rule as below.
+function isPathScopedHost(hostname: string): boolean {
+  // Lower-cased for the same reason as in isTrustedApplyHost.
+  const host = hostname.trim().toLowerCase();
+  // Apex or tenant subdomain, never a substring.
+  return PATH_SCOPED_APPLY_APEXES.some((apex) => host === apex || host.endsWith(`.${apex}`));
+}
 
 // Is this hostname one we are willing to send an application to?
 //
@@ -74,6 +139,9 @@ function parseTrustedUrl(candidate: string): URL | null {
   if (parsed.protocol !== "http:" && parsed.protocol !== "https:") return null;
   // Then the host, via the parser's own view of it — see the header on userinfo.
   if (!isTrustedApplyHost(parsed.hostname)) return null;
+  // S37 (2026-12-04): on a path-scoped apex the tenant root is a login page, never a
+  // posting, so it is not an apply URL (see PATH_SCOPED_APPLY_APEXES).
+  if (isPathScopedHost(parsed.hostname) && parsed.pathname === "/") return null;
   return parsed;
 }
 

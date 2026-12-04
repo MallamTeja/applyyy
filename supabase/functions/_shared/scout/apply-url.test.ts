@@ -141,3 +141,88 @@ test("every resolution carries a reason explaining the choice", () => {
   assert.notEqual(resolve("Hiring, DM me.").reason.length, 0);
   assert.notEqual(resolve("Apply https://boards.greenhouse.io/acme/jobs/42").reason.length, 0);
 });
+
+// --- S37 (2026-12-04): more hosted ATS platforms ---
+// WHY: a pasted GoKwik link on gokwik.keka.com resolved with verified=false and the
+// "falling back to the post permalink" reason, because Keka was not on the list. These
+// cases pin the widened list and re-pin the look-alike rule on the new apexes.
+
+// The live miss itself: a Keka tenant careers page, pasted directly, is kept as verified.
+test("a pasted Keka tenant careers link is kept and verified (S37)", () => {
+  // The same call shape job-link-intake makes: the pasted URL is the structured URL AND the fallback.
+  const pasted = "https://gokwik.keka.com/careers/jobdetails/123";
+  // Nothing in the page text, so only the host decides.
+  const result = resolveApplyUrl({ structuredUrl: pasted, postText: "", fallbackUrl: pasted });
+  // Kept as-is.
+  assert.equal(result.url, pasted);
+  // And trusted, which is the bit that was false before S37.
+  assert.equal(result.verified, true);
+});
+
+// One tenant-shaped host per new platform, so dropping any apex goes red by name.
+test("each S37 ATS platform's tenant host is trusted", () => {
+  // Hosted posting hosts as each platform serves them.
+  for (const host of [
+    "careers-acme.icims.com",
+    "acme.bamboohr.com",
+    "jobs.jobvite.com",
+    "acme.recruitee.com",
+    "acme.breezy.hr",
+    "acme.teamtailor.com",
+    "acme.jobs.personio.de",
+    "acme.jobs.personio.com",
+    "acme.freshteam.com",
+    "acme.zohorecruit.com",
+    "acme.zohorecruit.in",
+    "acme.darwinbox.in",
+    "acme.taleo.net",
+    "career5.successfactors.com",
+    "career2.successfactors.eu",
+  ]) {
+    // The host name in the message says which apex went missing.
+    assert.equal(isTrustedApplyHost(host), true, host);
+  }
+});
+
+// The look-alike rule holds on the new apexes: suffix tricks and prefix tricks are refused.
+test("look-alikes of the S37 apexes are not trusted", () => {
+  // The apex buried as a subdomain of an attacker's domain.
+  assert.equal(isTrustedApplyHost("keka.com.evil.io"), false);
+  // Same, under a tenant label.
+  assert.equal(isTrustedApplyHost("gokwik.keka.com.evil.io"), false);
+  // A different registrable domain that merely ends in the apex text.
+  assert.equal(isTrustedApplyHost("evilkeka.com"), false);
+  // Personio is scoped to its jobs host: the HR app apex and its tenants are not apply hosts.
+  assert.equal(isTrustedApplyHost("acme.personio.de"), false);
+  // Oracle Cloud is skipped: its tenant subdomains host arbitrary customer content.
+  assert.equal(isTrustedApplyHost("objectstorage.us-ashburn-1.oraclecloud.com"), false);
+});
+
+// Unchanged behaviour: a LinkedIn link with no ATS link in the page still falls back.
+test("a pasted LinkedIn link with no ATS link in the page still falls back (S37 unchanged)", () => {
+  // LinkedIn is a job board, not an apply host, and the page names no ATS.
+  const result = resolveApplyUrl({ structuredUrl: POST_URL, postText: "We are hiring, DM me.", fallbackUrl: POST_URL });
+  // The permalink, honestly marked unverified.
+  assert.equal(result.url, POST_URL);
+  // Still false.
+  assert.equal(result.verified, false);
+});
+
+// S37 review fix: on an S37 apex the bare tenant root is the HR-app login, so it is not an
+// apply URL, while a posting path below it is. The original seven stay host-only.
+test("an S37 tenant root is not trusted but a posting path on it is", () => {
+  // The login root, offered as the structured URL: refused, so the fallback is used unverified.
+  const root = resolve("", "https://acme.keka.com/");
+  // Not trusted.
+  assert.equal(root.verified, false);
+  // The permalink, not the login page.
+  assert.equal(root.url, POST_URL);
+  // A real posting path on the same tenant.
+  const posting = resolve("", "https://acme.keka.com/careers/jobdetails/1");
+  // Trusted.
+  assert.equal(posting.verified, true);
+  // Kept as given.
+  assert.equal(posting.url, "https://acme.keka.com/careers/jobdetails/1");
+  // An original-seven root is unchanged: still trusted by host alone.
+  assert.equal(resolve("", "https://boards.greenhouse.io/").verified, true);
+});

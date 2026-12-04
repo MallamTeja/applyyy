@@ -139,6 +139,32 @@ describe('openQuestions', () => {
     assert.deepEqual([q?.input, q?.answerType, q?.options], ['select', 'single_select', ['Bachelor', 'Master']]);
   });
 
+  // (e) 2026-12-04: optional answers grow the bank too, so an optional unanswered fact is offered, after the required ones.
+  it('offers an optional unanswered field, listed after the required ones', () => {
+    // Optional first in form order, required second.
+    const qs = mod.openQuestions(kitOf([field('What is your notice period?', { required: false }), field('What grading system does your degree use?')]) as never);
+    // Required first, then the optional one, both answerable.
+    assert.deepEqual(qs.map((q) => [q.label, q.answerable]), [['What grading system does your degree use?', true], ['What is your notice period?', true]]);
+  });
+
+  // (f) An optional declaration/consent/checkbox is never offered: the bot never fills it and nothing requires it.
+  // Passes on the pre-2026-12-04 code too (optional fields were not listed then); it guards the new filter.
+  it('optional-field filter: does not offer an optional never-fill label or checkbox', () => {
+    // An optional consent and an optional checkbox.
+    const qs = mod.openQuestions(kitOf([field('Do you consent to our privacy notice?', { required: false }), field('I confirm these are my own words', { inputType: 'checkbox', required: false })]) as never);
+    // Neither listed.
+    assert.deepEqual(qs, []);
+  });
+
+  // The reason line still counts only what stops the submit: an optional gap never "needs you".
+  // Also green on the old code; it guards the optional-field filter against leaking into the count.
+  it('optional-field filter: leaves optional questions out of the "need you" count', () => {
+    // One required, one optional.
+    const kit = kitOf([field('Gender'), field('What is your notice period?', { required: false })]);
+    // Singular: the required one only.
+    assert.deepEqual(mod.botCantApplyReasons(row() as never, kit as never), ['1 question needs you']);
+  });
+
   // A kit that is not a kit has no questions.
   it('is empty for a skipped or missing kit', () => {
     // No kit.
